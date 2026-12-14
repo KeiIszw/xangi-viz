@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "id": "xangi-viz",
+  "displayName": "xangi-viz",
+  "icon": "assets/icon.svg",
+  "version": "0.1.0",
+  "entrypoint": "scripts/xangi-extension",
+  "runtime": {
+    "kind": "managed-http"
+  },
+  "setup": {
+    "instructions": "XANGI_SETUP.md"
+  },
+  "permissions": [
+    "Store interactive visualization HTML files and ON/OFF mode state in workspace-scoped storage"
+  ],
+  "capabilities": [
+    {
+      "id": "xangi-viz.manage",
+      "protocol": "http",
+      "healthPath": "/health"
+    }
+  ],
+  "ui": {
+    "capability": "xangi-viz.manage",
+    "path": "/ui"
+  }
+}

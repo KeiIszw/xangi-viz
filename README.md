@@ -1,0 +1,29 @@
+# xangi-viz
+
+会話の理解を助ける軽量なインタラクティブ図（数式スライダー・インタラクティブチャート・フロー図・重み付け比較マトリクス）を、低トークンの宣言的 JSON から単一完結 HTML として生成する xangi Managed Extension です。
+
+## 特徴
+
+- **低トークン設計**: LLM は HTML/CSS/JS を書かず、100〜500 トークン程度の JSON 仕様だけを `POST /api/widgets` に渡します。
+- **Web Chat / Discord 両対応**:
+  - **Web Chat**: 生成した単一 HTML を `MEDIA:/abs/path/...` で返し、本体の `HtmlArtifact` によりチャット内にインライン表示します。
+  - **Discord 等**: 同じ図を `/api/extensions/xangi-viz/ui/v/<id>` として配信し、ワンタップで開ける閲覧 URL を返します。
+- **ON / OFF 切替**: 同梱スキル `xs-viz`（`/xs-viz on|off|status`）でチャンネル・セッション単位の有効/無効を切り替えられます。
+- **依存ゼロ・外部通信ゼロ**: Python 3 標準ライブラリのみで動作し、生成 HTML も外部 CDN に依存しません。
+
+## 対応テンプレート（v0.1）
+
+1. `function_slider` — 数式とスライダーでパラメータ変化をリアルタイム描画
+2. `chart_interactive` — 折れ線・棒・散布図（系列 ON/OFF・正規化・ホバー詳細）
+3. `flow_explorer` — ノード＆エッジの構造・状態遷移図（クリック詳細・前後ハイライト）
+4. `comparison_matrix` — 評価軸の重みスライダー付き比較・トレードオフ可視化
+
+## テスト
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+## セットアップ
+
+[XANGI_SETUP.md](XANGI_SETUP.md) を参照してください。
