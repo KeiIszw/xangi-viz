@@ -50,10 +50,11 @@ from templates import (  # noqa: E402
     render_widget_html,
     validate_spec,
 )
+from templates_extra import embed_images  # noqa: E402
 from ui import render_dashboard_html  # noqa: E402
 
 EXTENSION_ID = "xangi-viz"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 # JSON DSL の本文上限。軽量宣言的 JSON なので 256 KiB あれば十分。
 JSON_BODY_MAX_BYTES = 256 * 1024
 
@@ -180,6 +181,8 @@ def handle_api_request(
                 # spec フィールドで包まれていても、ルート直下に仕様が置かれていても受け付ける。
                 raw_spec = body.get("spec") if isinstance(body.get("spec"), dict) else body
                 spec = validate_spec(raw_spec)
+                # explainer の画像（ローカルパス）を HTML に埋め込む。読めるのはワークスペースと /tmp だけ。
+                spec = embed_images(spec, [storage.workspace_path, Path("/tmp")])
                 # force=true はユーザーが明示的に図を求めた時だけ。自動生成では価値判定を通す。
                 if not bool(body.get("force", False)):
                     reasons = assess_value(spec)

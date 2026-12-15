@@ -7,6 +7,9 @@ ChatGPT の Intelligent UI や Claude のインライン図で多用される部
 - timeline       : 日付付きの出来事を年ごとに並べ、分類で絞り込む（研究史・論文の流れ）
 - step_explainer : 手順・導出・アルゴリズムを 1 ステップずつ送って読む
 - quiz           : 選択式の確認問題（解説付き・採点あり）
+- explainer      : 番号付きセクションにカード（画像・大きな数字・一本道の手順・棒比較・
+                   カード一覧・縦タイムライン・選択で変わる結果・出典）を積む解説ページ。
+                   ChatGPT Intelligent UI の「記事を視覚化」画面にならい、線の入り組んだ図を避ける。
 
 検証（Python）と描画（JS 文字列）をこのモジュールにまとめ、templates.py の
 render_widget_html() が EXTRA_CSS / EXTRA_JS を単一 HTML に埋め込む。
@@ -16,6 +19,9 @@ compileExpr / fmtNum / COLORS をそのまま使える。f-string ではない�
 
 from __future__ import annotations
 
+import base64
+import mimetypes
+from pathlib import Path
 from typing import Any
 
 from spec_common import TemplateValidationError, _require_number, _require_str
@@ -25,6 +31,39 @@ from spec_common import TemplateValidationError, _require_number, _require_str
 # スキーマ例（GET /api/templates/<type>/schema で 1 種ずつ返す）
 # ---------------------------------------------------------------------------
 EXTRA_CATALOG: dict[str, dict[str, Any]] = {
+    "explainer": {
+        "type": "explainer",
+        "label": "カード解説ページ",
+        "description": (
+            "記事・製品・論文・概念を、番号付きセクションとカードで縦に並べて解説する。"
+            "blocks の kind: hero / image / text / callout / stats / steps / bars / cards / timeline / choice / sources。"
+            "image にはワークスペースか /tmp の画像ファイルの絶対パスを渡す（PNG/JPEG/WebP/GIF、1 枚 800KB まで、HTML に埋め込まれる）。"
+        ),
+        "example": {
+            "type": "explainer",
+            "title": "Meet Skydive",
+            "kicker": "OpenAI · 2026-12-14",
+            "takeaway": "画面を連続映像で見ることで、従来の computer use より 10 倍以上速く操作する",
+            "sections": [
+                {"heading": "何が速くなったか", "blocks": [
+                    {"kind": "stats", "items": [
+                        {"value": "17×", "label": "応答速度", "note": "Default"},
+                        {"value": "26×", "label": "応答速度", "note": "Fastest"},
+                        {"value": "5.5×", "label": "タスク完了"}]},
+                    {"kind": "bars", "title": "OSWorld 2.1 の 1 タスクあたり時間", "unit": "分", "lowerIsBetter": True,
+                     "items": [{"label": "従来", "value": 11}, {"label": "Skydive", "value": 2, "highlight": True}]}]},
+                {"heading": "仕組みの違い", "blocks": [
+                    {"kind": "steps", "label": "従来", "items": ["撮影", "推論", "クリック", "撮影"]},
+                    {"kind": "steps", "label": "Skydive", "items": ["映像と音声を連続送信", "GPT-6 が逐次判断", "操作"], "highlight": True}]},
+                {"heading": "週あたりの利用目安", "blocks": [
+                    {"kind": "choice", "label": "プラン", "options": [
+                        {"label": "Pro 100", "value": "5 時間", "bar": 20},
+                        {"label": "Pro 200", "value": "10 時間", "bar": 40},
+                        {"label": "Pro 500", "value": "25 時間", "bar": 100}]},
+                    {"kind": "sources", "items": [{"label": "OpenAI — Meet Skydive", "url": "https://openai.com/index/meet-skydive/"}]}]},
+            ],
+        },
+    },
     "calculator": {
         "type": "calculator",
         "label": "計算機",
@@ -207,7 +246,146 @@ def _validate_quiz(raw: dict[str, Any], title: str, subtitle: str, summary: str)
     return {**_base(raw, "quiz", title, subtitle, summary), "questions": questions}
 
 
+_BLOCK_KINDS = ("hero", "image", "text", "callout", "stats", "steps", "bars", "cards", "timeline", "choice", "sources")
+
+
+def _validate_block(item: Any, where: str) -> dict[str, Any]:
+    """explainer の 1 ブロックを検証・正規化する。種類ごとに必要な項目だけを残す。"""
+    item = _require_obj(item, where)
+    kind = _require_str(item, "kind", required=True)
+    if kind not in _BLOCK_KINDS:
+        raise TemplateValidationError(f"{where}.kind '{kind}' は未対応です。対応: {', '.join(_BLOCK_KINDS)}")
+    block: dict[str, Any] = {"kind": kind}
+    if kind in ("hero", "image"):
+        block["image"] = _require_str(item, "image", required=True)
+        block["caption"] = _require_str(item, "caption", default="")
+        block["alt"] = _require_str(item, "alt", default=block["caption"])
+    elif kind in ("text", "callout"):
+        block["text"] = _require_str(item, "text", required=True)
+    elif kind == "stats":
+        block["items"] = [
+            {"value": str(_require_obj(x, f"{where}.items[{i}]").get("value", "")),
+             "label": _require_str(x, "label", default=""), "note": _require_str(x, "note", default="")}
+            for i, x in enumerate(_require_list(item, "items", 1, 6))
+        ]
+    elif kind == "steps":
+        items = _require_list(item, "items", 2, 8)
+        if not all(isinstance(x, str) for x in items):
+            raise TemplateValidationError(f"{where}.items は文字列の配列で指定してください")
+        block.update({"label": _require_str(item, "label", default=""), "items": items,
+                      "note": _require_str(item, "note", default=""), "highlight": bool(item.get("highlight", False))})
+    elif kind == "bars":
+        bars = []
+        for i, x in enumerate(_require_list(item, "items", 1, 12)):
+            x = _require_obj(x, f"{where}.items[{i}]")
+            bars.append({"label": _require_str(x, "label", default=""),
+                         "value": _require_number(x.get("value"), f"{where}.items[{i}].value"),
+                         "display": _require_str(x, "display", default=""), "highlight": bool(x.get("highlight", False))})
+        block.update({"title": _require_str(item, "title", default=""), "unit": _require_str(item, "unit", default=""),
+                      "lowerIsBetter": bool(item.get("lowerIsBetter", False)), "note": _require_str(item, "note", default=""),
+                      "items": bars})
+    elif kind == "cards":
+        block["items"] = []
+        for i, x in enumerate(_require_list(item, "items", 1, 8)):
+            x = _require_obj(x, f"{where}.items[{i}]")
+            block["items"].append({"title": _require_str(x, "title", required=True), "body": _require_str(x, "body", default=""),
+                                   "image": _require_str(x, "image", default="")})
+    elif kind == "timeline":
+        block["items"] = []
+        for i, x in enumerate(_require_list(item, "items", 2, 12)):
+            x = _require_obj(x, f"{where}.items[{i}]")
+            date = x.get("date", "")
+            block["items"].append({"date": str(date), "title": _require_str(x, "title", required=True),
+                                   "body": _require_str(x, "body", default="")})
+    elif kind == "choice":
+        options = []
+        for i, x in enumerate(_require_list(item, "options", 2, 8)):
+            x = _require_obj(x, f"{where}.options[{i}]")
+            bar = x.get("bar")
+            options.append({"label": _require_str(x, "label", required=True), "value": str(x.get("value", "")),
+                            "note": _require_str(x, "note", default=""),
+                            "bar": max(0.0, min(100.0, float(bar))) if isinstance(bar, (int, float)) and not isinstance(bar, bool) else None})
+        block.update({"label": _require_str(item, "label", default=""), "options": options})
+    elif kind == "sources":
+        block["items"] = []
+        for i, x in enumerate(_require_list(item, "items", 1, 10)):
+            x = _require_obj(x, f"{where}.items[{i}]")
+            url = _require_str(x, "url", default="")
+            if url and not url.startswith(("https://", "http://")):
+                raise TemplateValidationError(f"{where}.items[{i}].url は http(s) の URL にしてください")
+            block["items"].append({"label": _require_str(x, "label", default=url), "url": url})
+    return block
+
+
+def _validate_explainer(raw: dict[str, Any], title: str, subtitle: str, summary: str) -> dict[str, Any]:
+    sections = []
+    for si, sec in enumerate(_require_list(raw, "sections", 1, 12)):
+        sec = _require_obj(sec, f"sections[{si}]")
+        sections.append({
+            "heading": _require_str(sec, "heading", default=""),
+            "lead": _require_str(sec, "lead", default=""),
+            "blocks": [_validate_block(b, f"sections[{si}].blocks[{bi}]")
+                       for bi, b in enumerate(_require_list(sec, "blocks", 1, 10))],
+        })
+    return {**_base(raw, "explainer", title, subtitle, summary),
+            "kicker": _require_str(raw, "kicker", default=""), "sections": sections}
+
+
+# 画像は HTML へ data URI で埋め込む（生成 HTML を外部通信なしで完結させ、Discord 閲覧 URL でも同じ表示にするため）。
+# SVG はスクリプトを含められるので受け付けない。
+_IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+MAX_IMAGE_BYTES = 800 * 1024
+MAX_TOTAL_IMAGE_BYTES = 4 * 1024 * 1024
+
+
+def embed_images(spec: dict[str, Any], allowed_roots: list[Path]) -> dict[str, Any]:
+    """explainer の image 指定（ローカル絶対パス）を data URI に置き換える。
+
+    URL は受け付けない（拡張は外部通信しない方針。画像は AI 側で取得・切り抜きしてから渡す）。
+    パスは allowed_roots（ワークスペースと /tmp）配下の実ファイルに限る。
+    """
+    if spec.get("type") != "explainer":
+        return spec
+    roots = [r.resolve() for r in allowed_roots]
+    total = 0
+
+    def to_data_uri(value: str, where: str) -> str:
+        nonlocal total
+        if value.startswith(("http://", "https://")):
+            raise TemplateValidationError(f"{where}: 画像 URL は使えません。ダウンロードしてワークスペースか /tmp に保存し、その絶対パスを渡してください")
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise TemplateValidationError(f"{where}: 画像は絶対パスで指定してください")
+        path = path.resolve()
+        if not any(path.is_relative_to(root) for root in roots):
+            raise TemplateValidationError(f"{where}: 画像はワークスペースか /tmp 配下に置いてください")
+        mime = _IMAGE_TYPES.get(path.suffix.lower())
+        if mime is None:
+            raise TemplateValidationError(f"{where}: 画像は PNG / JPEG / WebP / GIF にしてください")
+        if not path.is_file():
+            raise TemplateValidationError(f"{where}: 画像ファイルが見つかりません: {path}")
+        data = path.read_bytes()
+        if len(data) > MAX_IMAGE_BYTES:
+            raise TemplateValidationError(f"{where}: 画像が大きすぎます（{len(data) // 1024}KB、上限 {MAX_IMAGE_BYTES // 1024}KB）。縮小・切り抜きしてください")
+        total += len(data)
+        if total > MAX_TOTAL_IMAGE_BYTES:
+            raise TemplateValidationError(f"画像の合計が上限 {MAX_TOTAL_IMAGE_BYTES // 1024 // 1024}MB を超えました")
+        return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
+    for si, sec in enumerate(spec["sections"]):
+        for bi, block in enumerate(sec["blocks"]):
+            where = f"sections[{si}].blocks[{bi}]"
+            if block["kind"] in ("hero", "image"):
+                block["image"] = to_data_uri(block["image"], where)
+            elif block["kind"] == "cards":
+                for ci, card in enumerate(block["items"]):
+                    if card["image"]:
+                        card["image"] = to_data_uri(card["image"], f"{where}.items[{ci}]")
+    return spec
+
+
 EXTRA_VALIDATORS = {
+    "explainer": _validate_explainer,
     "calculator": _validate_calculator,
     "timeline": _validate_timeline,
     "step_explainer": _validate_step_explainer,
@@ -226,6 +404,10 @@ def assess_extra_value(spec: dict[str, Any]) -> list[str]:
         return ["2 ステップ以下の手順は番号付きリストで足りる"]
     if kind == "quiz" and len(spec["questions"]) < 2:
         return ["1 問だけなら本文で問えば足りる"]
+    if kind == "explainer":
+        blocks = sum(len(sec["blocks"]) for sec in spec["sections"])
+        if blocks < 3:
+            return [f"ブロックが {blocks} 個しかない（文章で足りる）"]
     return []
 
 
@@ -277,6 +459,55 @@ EXTRA_CSS = """
 .quiz-choice:disabled { cursor: default; }
 .quiz-expl { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 .quiz-score { font-weight: 650; }
+.ex-kicker { font-size: 12.5px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; margin: 0 0 4px; }
+.ex-section { margin: 22px 0 0; }
+.ex-section:first-of-type { margin-top: 4px; }
+.ex-h { margin: 0 0 4px; font-size: 16px; font-weight: 650; }
+.ex-num { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.ex-lead { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; }
+.ex-block { border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-top: 10px; background: var(--surface); }
+.ex-block.bare { border: none; padding: 0; background: transparent; }
+.ex-img { display: block; width: 100%; height: auto; border-radius: 12px; }
+.ex-caption { margin: 6px 2px 0; font-size: 12.5px; color: var(--muted); }
+.ex-callout { background: var(--accent-soft); border: none; }
+.ex-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; }
+.ex-stat-v { font-size: 28px; font-weight: 700; color: var(--accent); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ex-stat-l { font-size: 13px; margin-top: 2px; }
+.ex-stat-n { font-size: 12.5px; color: var(--muted); }
+.ex-steps-label { font-size: 12.5px; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
+.ex-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ex-chip { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--surface-2); font-size: 13.5px; }
+.ex-steps.hl .ex-chip { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.ex-arrow { color: var(--muted); font-size: 14px; }
+.ex-bar-title { font-weight: 600; margin-bottom: 2px; }
+.ex-bar-note { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+.ex-bar-row { margin-top: 8px; }
+.ex-bar-head { display: flex; justify-content: space-between; font-size: 13.5px; }
+.ex-bar-track { height: 10px; border-radius: 5px; background: var(--surface-2); margin-top: 4px; overflow: hidden; }
+.ex-bar-fill { height: 100%; border-radius: 5px; background: var(--muted); opacity: .55; }
+.ex-bar-row.hl .ex-bar-fill { background: var(--accent); opacity: 1; }
+.ex-bar-row.hl .ex-bar-head { font-weight: 650; color: var(--accent); }
+.ex-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+/* 2 枚・4 枚は 2 列に固定し、3+1 のような半端な折り返しを避ける */
+.ex-cards.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 480px) { .ex-cards.two { grid-template-columns: 1fr; } }
+.ex-card { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+.ex-card img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+.ex-card-b { padding: 10px 12px; }
+.ex-card-t { font-weight: 650; margin: 0 0 2px; }
+.ex-card-d { font-size: 13px; color: var(--muted); margin: 0; }
+.ex-tl { list-style: none; margin: 0; padding: 0; }
+.ex-tl li { position: relative; padding: 0 0 14px 22px; }
+.ex-tl li::before { content: ""; position: absolute; left: 4px; top: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.ex-tl li:not(:last-child)::after { content: ""; position: absolute; left: 8px; top: 18px; bottom: 0; width: 1px; background: var(--border); }
+.ex-tl-d { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ex-tl-t { font-weight: 600; }
+.ex-tl-b { font-size: 13px; color: var(--muted); }
+.ex-choice-opts { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.ex-choice-opts label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
+.ex-choice-v { font-size: 26px; font-weight: 700; }
+.ex-src { margin: 0; padding-left: 18px; font-size: 13px; }
+.ex-src a { color: var(--accent); word-break: break-all; }
 """
 
 EXTRA_JS = r"""
@@ -479,7 +710,102 @@ EXTRA_JS = r"""
     build();
   }
 
+
+  // ===== explainer: 番号付きセクション × カード（Intelligent UI の記事視覚化に倣う） =====
+  function renderExplainer() {
+    if (SPEC.kicker) {
+      const head = document.querySelector('.head > div');
+      if (head) head.prepend(el('p', { className: 'ex-kicker', text: SPEC.kicker }));
+    }
+    const fmtBar = (b, unit) => b.display || `${fmtNum(b.value)}${unit ? ' ' + unit : ''}`;
+    const builders = {
+      hero: (b) => el('div', { className: 'ex-block bare' }, [
+        el('img', { className: 'ex-img', src: b.image, alt: b.alt || '' }),
+        b.caption ? el('p', { className: 'ex-caption', text: b.caption }) : null,
+      ]),
+      image: (b) => builders.hero(b),
+      text: (b) => el('p', { className: 'ex-block bare', text: b.text }),
+      callout: (b) => el('div', { className: 'ex-block ex-callout', text: b.text }),
+      stats: (b) => el('div', { className: 'ex-block' }, [el('div', { className: 'ex-stats' }, b.items.map((it) => el('div', {}, [
+        el('div', { className: 'ex-stat-v', text: it.value }),
+        it.label ? el('div', { className: 'ex-stat-l', text: it.label }) : null,
+        it.note ? el('div', { className: 'ex-stat-n', text: it.note }) : null,
+      ])))]),
+      steps: (b) => {
+        const row = el('div', { className: 'ex-steps' + (b.highlight ? ' hl' : '') });
+        b.items.forEach((t, i) => {
+          if (i > 0) row.appendChild(el('span', { className: 'ex-arrow', text: '→', 'aria-hidden': 'true' }));
+          row.appendChild(el('span', { className: 'ex-chip', text: t }));
+        });
+        return el('div', { className: 'ex-block' }, [
+          b.label ? el('div', { className: 'ex-steps-label', text: b.label }) : null, row,
+          b.note ? el('p', { className: 'ex-caption', text: b.note }) : null,
+        ]);
+      },
+      bars: (b) => {
+        const max = Math.max(...b.items.map((x) => Math.abs(x.value)), 1e-9);
+        return el('div', { className: 'ex-block' }, [
+          b.title ? el('div', { className: 'ex-bar-title', text: b.title }) : null,
+          (b.note || b.lowerIsBetter) ? el('div', { className: 'ex-bar-note', text: [b.lowerIsBetter ? '短いほど良い' : '', b.note].filter(Boolean).join(' · ') }) : null,
+          ...b.items.map((x) => el('div', { className: 'ex-bar-row' + (x.highlight ? ' hl' : '') }, [
+            el('div', { className: 'ex-bar-head' }, [el('span', { text: x.label }), el('span', { text: fmtBar(x, b.unit) })]),
+            el('div', { className: 'ex-bar-track' }, [el('div', { className: 'ex-bar-fill', style: `width:${Math.max(2, (Math.abs(x.value) / max) * 100)}%` })]),
+          ])),
+        ]);
+      },
+      cards: (b) => el('div', { className: 'ex-cards' + (b.items.length === 2 || b.items.length === 4 ? ' two' : '') }, b.items.map((c) => el('div', { className: 'ex-card' }, [
+        c.image ? el('img', { src: c.image, alt: c.title }) : null,
+        el('div', { className: 'ex-card-b' }, [
+          el('p', { className: 'ex-card-t', text: c.title }),
+          c.body ? el('p', { className: 'ex-card-d', text: c.body }) : null,
+        ]),
+      ]))),
+      timeline: (b) => el('div', { className: 'ex-block' }, [el('ol', { className: 'ex-tl' }, b.items.map((t) => el('li', {}, [
+        t.date ? el('div', { className: 'ex-tl-d', text: t.date }) : null,
+        el('div', { className: 'ex-tl-t', text: t.title }),
+        t.body ? el('div', { className: 'ex-tl-b', text: t.body }) : null,
+      ])))]),
+      choice: (b) => {
+        const name = 'ch' + Math.random().toString(36).slice(2, 8);
+        const value = el('div', { className: 'ex-choice-v' });
+        const note = el('p', { className: 'ex-caption' });
+        const fill = el('div', { className: 'ex-bar-fill', style: 'width:0%' });
+        const track = el('div', { className: 'ex-bar-track' }, [fill]);
+        const show = (o) => {
+          value.textContent = o.value;
+          note.textContent = o.note;
+          note.hidden = !o.note;
+          track.hidden = o.bar === null;
+          if (o.bar !== null) { fill.style.width = `${o.bar}%`; fill.style.background = 'var(--accent)'; fill.style.opacity = '1'; }
+        };
+        const opts = el('div', { className: 'ex-choice-opts', role: 'radiogroup', 'aria-label': b.label || '選択' }, b.options.map((o, i) => {
+          const input = el('input', { type: 'radio', name, value: String(i) });
+          if (i === 0) input.checked = true;
+          input.addEventListener('change', () => show(o));
+          return el('label', {}, [input, o.label]);
+        }));
+        show(b.options[0]);
+        return el('div', { className: 'ex-block' }, [b.label ? el('div', { className: 'ex-bar-title', text: b.label }) : null, opts, value, track, note]);
+      },
+      sources: (b) => el('div', { className: 'ex-block bare' }, [
+        el('div', { className: 'ex-steps-label', text: '出典' }),
+        el('ol', { className: 'ex-src' }, b.items.map((x) => el('li', {}, [
+          x.url ? el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer', text: x.label || x.url }) : x.label,
+        ]))),
+      ]),
+    };
+    SPEC.sections.forEach((sec, i) => {
+      const box = el('section', { className: 'ex-section' }, [
+        sec.heading ? el('h2', { className: 'ex-h' }, [el('span', { className: 'ex-num', text: String(i + 1).padStart(2, '0') + ' —' }), sec.heading]) : null,
+        sec.lead ? el('p', { className: 'ex-lead', text: sec.lead }) : null,
+        ...sec.blocks.map((b) => builders[b.kind](b)),
+      ]);
+      app.appendChild(box);
+    });
+  }
+
   const EXTRA_RENDERERS = {
+    explainer: renderExplainer,
     calculator: renderCalculator,
     timeline: renderTimeline,
     step_explainer: renderStepExplainer,

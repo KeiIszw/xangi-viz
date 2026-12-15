@@ -135,7 +135,7 @@ class TestExtraTemplates(unittest.TestCase):
     """calculator / timeline / step_explainer / quiz の検証・価値判定・描画を確認する。"""
 
     def test_examples_pass_and_render(self) -> None:
-        for kind in ("calculator", "timeline", "step_explainer", "quiz"):
+        for kind in ("calculator", "timeline", "step_explainer", "quiz", "explainer"):
             spec = validate_spec(TEMPLATE_CATALOG[kind]["example"])
             self.assertEqual(assess_value(spec), [], kind)
             self.assertIn("EXTRA_RENDERERS", render_widget_html(spec))
@@ -149,6 +149,28 @@ class TestExtraTemplates(unittest.TestCase):
                                   "events": [{"date": 2024, "label": "x"}, {"date": "2020", "label": "y"}]})
         self.assertEqual([e["date"] for e in timeline["events"]], ["2020", "2024"])
         self.assertTrue(assess_value(timeline))
+
+
+class TestExplainerImages(unittest.TestCase):
+    """explainer の画像埋め込みが、許可した場所の画像ファイルだけを data URI にすることを確認する。"""
+
+    def _spec(self, image: str) -> dict:
+        return validate_spec({"type": "explainer", "takeaway": "t", "sections": [{"heading": "h", "blocks": [
+            {"kind": "hero", "image": image}, {"kind": "text", "text": "a"}, {"kind": "text", "text": "b"}]}]})
+
+    def test_embeds_local_png_and_rejects_others(self) -> None:
+        import tempfile
+
+        from templates_extra import embed_images
+
+        with tempfile.TemporaryDirectory() as root:
+            png = Path(root) / "a.png"
+            png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            spec = embed_images(self._spec(str(png)), [Path(root)])
+            self.assertTrue(spec["sections"][0]["blocks"][0]["image"].startswith("data:image/png;base64,"))
+            for bad in ("https://example.com/a.png", "/etc/hostname", str(Path(root) / "missing.png")):
+                with self.assertRaises(TemplateValidationError):
+                    embed_images(self._spec(bad), [Path(root)])
 
 
 class TestMinimumFontSize(unittest.TestCase):
@@ -232,7 +254,7 @@ class TestHttpRuntime(unittest.TestCase):
         # テンプレート一覧とスキーマ取得
         status, _, body = self._req("GET", "/api/templates")
         self.assertEqual(status, 200)
-        self.assertEqual(len(json.loads(body)["templates"]), 8)
+        self.assertEqual(len(json.loads(body)["templates"]), 9)
 
         status, _, body = self._req("GET", "/api/templates/function_slider/schema")
         self.assertEqual(status, 200)
