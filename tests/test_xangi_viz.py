@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
 
 from runtime import create_server  # noqa: E402
-from templates import TemplateValidationError, assess_value, render_widget_html, validate_spec  # noqa: E402
+from templates import TEMPLATE_CATALOG, TemplateValidationError, assess_value, render_widget_html, validate_spec  # noqa: E402
 
 
 class TestTemplates(unittest.TestCase):
@@ -131,6 +131,26 @@ class TestValueGate(unittest.TestCase):
         self.assertIn("誤差が制御器へ戻る", render_widget_html(spec))
 
 
+class TestExtraTemplates(unittest.TestCase):
+    """calculator / timeline / step_explainer / quiz の検証・価値判定・描画を確認する。"""
+
+    def test_examples_pass_and_render(self) -> None:
+        for kind in ("calculator", "timeline", "step_explainer", "quiz"):
+            spec = validate_spec(TEMPLATE_CATALOG[kind]["example"])
+            self.assertEqual(assess_value(spec), [], kind)
+            self.assertIn("EXTRA_RENDERERS", render_widget_html(spec))
+
+    def test_invalid_and_low_value(self) -> None:
+        with self.assertRaises(TemplateValidationError):
+            validate_spec({"type": "quiz", "questions": [{"q": "?", "choices": ["a", "b"], "answer": 5}]})
+        with self.assertRaises(TemplateValidationError):
+            validate_spec({"type": "calculator", "inputs": [{"key": "a"}], "outputs": [{"key": "a", "expr": "a"}]})
+        timeline = validate_spec({"type": "timeline", "takeaway": "t",
+                                  "events": [{"date": 2024, "label": "x"}, {"date": "2020", "label": "y"}]})
+        self.assertEqual([e["date"] for e in timeline["events"]], ["2020", "2024"])
+        self.assertTrue(assess_value(timeline))
+
+
 class TestHttpRuntime(unittest.TestCase):
     """認証・モード切替・ウィジェット生成・UI 配信の HTTP 統合テスト。"""
 
@@ -185,7 +205,7 @@ class TestHttpRuntime(unittest.TestCase):
         # テンプレート一覧とスキーマ取得
         status, _, body = self._req("GET", "/api/templates")
         self.assertEqual(status, 200)
-        self.assertEqual(len(json.loads(body)["templates"]), 4)
+        self.assertEqual(len(json.loads(body)["templates"]), 8)
 
         status, _, body = self._req("GET", "/api/templates/function_slider/schema")
         self.assertEqual(status, 200)

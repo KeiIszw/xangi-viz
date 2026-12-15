@@ -5,11 +5,12 @@ LLM からは 100〜500 トークン程度の軽量 JSON 仕様だけを受け�
 Web Chat の `<iframe sandbox="allow-scripts allow-forms">` および
 拡張の単独閲覧画面（/ui/v/<id>）の両方でそのまま動作する。
 
-対応テンプレート（4 種）:
+対応テンプレート（8 種）:
     1. function_slider   : 数式とスライダーでパラメータ変化をリアルタイム描画
     2. chart_interactive : 折れ線・棒・散布図（系列切替・正規化・ホバー詳細）
     3. flow_explorer     : ノード＆エッジの構造・状態遷移図（クリック詳細・ハイライト）
     4. comparison_matrix : 重み付けスライダー付き比較・トレードオフ可視化
+    5〜8. calculator / timeline / step_explainer / quiz は templates_extra.py に分離している。
 """
 
 from __future__ import annotations
@@ -18,22 +19,19 @@ import html
 import json
 from typing import Any
 
-
-class TemplateValidationError(Exception):
-    """テンプレート仕様（JSON DSL）の検証エラー。"""
-
-
-class LowValueError(TemplateValidationError):
-    """図にする価値が低い仕様（テキストや表で足りる）を自動生成から外すためのエラー。
-
-    ChatGPT の Intelligent UI と同じく「図が答えを実質的に良くする時だけ出す」方針を、
-    スキル文面だけでなくサーバー側でも機械的に担保する。ユーザーが明示的に図を求めた時は
-    呼び出し側が force=true を付けてこの判定を飛ばす。
-    """
-
-    def __init__(self, reasons: list[str]) -> None:
-        super().__init__("図にする価値が低いため生成しませんでした: " + " / ".join(reasons))
-        self.reasons = reasons
+from spec_common import (  # 共有のエラー型・入力ヘルパー
+    LowValueError,
+    TemplateValidationError,
+    _require_number,
+    _require_str,
+)
+from templates_extra import (  # calculator / timeline / step_explainer / quiz
+    EXTRA_CATALOG,
+    EXTRA_CSS,
+    EXTRA_JS,
+    EXTRA_VALIDATORS,
+    assess_extra_value,
+)
 
 
 # オンデマンド取得用スキーマ定義。
@@ -129,6 +127,8 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
     },
 }
 
+TEMPLATE_CATALOG.update(EXTRA_CATALOG)
+
 
 def list_template_summaries() -> list[dict[str, str]]:
     """トークン節約のため、テンプレートの型・ラベル・短い説明だけを返す。"""
@@ -145,24 +145,6 @@ def list_template_summaries() -> list[dict[str, str]]:
 def get_template_schema(template_type: str) -> dict[str, Any] | None:
     """指定テンプレートの詳細例・スキーマを返す。未知の型は None。"""
     return TEMPLATE_CATALOG.get(template_type)
-
-
-def _require_str(obj: dict[str, Any], key: str, default: str = "", required: bool = False) -> str:
-    value = obj.get(key, default)
-    if value is None:
-        value = default
-    if not isinstance(value, str):
-        raise TemplateValidationError(f"'{key}' は文字列で指定してください")
-    cleaned = value.strip()
-    if required and not cleaned:
-        raise TemplateValidationError(f"'{key}' は必須です")
-    return cleaned
-
-
-def _require_number(value: Any, field_name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TemplateValidationError(f"'{field_name}' は数値で指定してください")
-    return float(value)
 
 
 def validate_spec(raw_spec: Any) -> dict[str, Any]:
@@ -197,6 +179,7 @@ def validate_spec(raw_spec: Any) -> dict[str, Any]:
         "chart_interactive": _validate_chart_interactive,
         "flow_explorer": _validate_flow_explorer,
         "comparison_matrix": _validate_comparison_matrix,
+        **EXTRA_VALIDATORS,
     }
     spec = validators[widget_type](raw_spec, title, subtitle, summary)
     spec["takeaway"] = takeaway
@@ -240,6 +223,8 @@ def assess_value(spec: dict[str, Any]) -> list[str]:
     elif kind == "comparison_matrix":
         if len(spec["options"]) < 2 or len(spec["criteria"]) < 3:
             reasons.append("選択肢 2 件以上かつ評価軸 3 つ以上でないと重み付けの意味が薄い（表で足りる）")
+    else:
+        reasons.extend(assess_extra_value(spec))
     return reasons
 
 
@@ -810,6 +795,7 @@ input[type="range"] {{
   border: 1px solid var(--border);
   color: var(--muted);
 }}
+{EXTRA_CSS}
 @media (max-width: 560px) {{
   body {{ padding: 0; }}
   .card {{ padding: 12px; border-radius: 12px; }}
@@ -1979,10 +1965,12 @@ input[type="range"] {{
     draw();
   }}
 
+{EXTRA_JS}
   if (SPEC.type === 'function_slider') renderFunctionSlider();
   else if (SPEC.type === 'chart_interactive') renderChartInteractive();
   else if (SPEC.type === 'flow_explorer') renderFlowExplorer();
   else if (SPEC.type === 'comparison_matrix') renderComparisonMatrix();
+  else if (EXTRA_RENDERERS[SPEC.type]) EXTRA_RENDERERS[SPEC.type]();
 }})();
 </script>
 </body>

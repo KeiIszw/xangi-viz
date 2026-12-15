@@ -53,7 +53,7 @@ from templates import (  # noqa: E402
 from ui import render_dashboard_html  # noqa: E402
 
 EXTENSION_ID = "xangi-viz"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 # JSON DSL の本文上限。軽量宣言的 JSON なので 256 KiB あれば十分。
 JSON_BODY_MAX_BYTES = 256 * 1024
 
