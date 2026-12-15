@@ -102,6 +102,7 @@ class VizStorage:
             return {
                 "scope": scope_key,
                 "enabled": bool(entry.get("enabled", False)),
+                "label": str(entry.get("label", "")),
                 "updatedAt": entry.get("updatedAt"),
             }
 
@@ -116,29 +117,48 @@ class VizStorage:
                         {
                             "scope": scope_key,
                             "enabled": bool(entry.get("enabled", False)),
+                            "label": str(entry.get("label", "")),
                             "updatedAt": entry.get("updatedAt"),
                         }
                     )
             return result
 
-    def set_mode(self, scope: str | None, enabled: bool) -> dict[str, Any]:
-        """指定スコープの ON/OFF 状態を更新する。"""
+    def set_mode(self, scope: str | None, enabled: bool, label: str | None = None) -> dict[str, Any]:
+        """指定スコープの ON/OFF 状態を更新する。
+
+        label は画面表示用の名前（例: "Discord #chat1"）。チャンネル ID だけでは
+        どの会話か分からないため、ON/OFF を切り替える AI が分かる範囲で渡す。
+        None の場合は既存の名前を保つ。
+        """
         scope_key = self._normalize_scope(scope)
         updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with self._lock:
             modes = self._read_json(self.modes_path, {})
             if not isinstance(modes, dict):
                 modes = {}
-            modes[scope_key] = {
-                "enabled": bool(enabled),
-                "updatedAt": updated_at,
-            }
+            previous = modes.get(scope_key) if isinstance(modes.get(scope_key), dict) else {}
+            new_label = previous.get("label", "") if label is None else label.strip()[:80]
+            modes[scope_key] = {"enabled": bool(enabled), "updatedAt": updated_at}
+            if new_label:
+                modes[scope_key]["label"] = new_label
             self._write_json_atomic(self.modes_path, modes)
             return {
                 "scope": scope_key,
                 "enabled": bool(enabled),
+                "label": new_label,
                 "updatedAt": updated_at,
             }
+
+    def delete_mode(self, scope: str | None) -> bool:
+        """スコープ設定を消す（以後は既定の OFF 扱い）。存在しなければ False。"""
+        scope_key = self._normalize_scope(scope)
+        with self._lock:
+            modes = self._read_json(self.modes_path, {})
+            if not isinstance(modes, dict) or scope_key not in modes:
+                return False
+            del modes[scope_key]
+            self._write_json_atomic(self.modes_path, modes)
+            return True
 
     def _cleanup_expired_locked(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """TTL を過ぎた未ピン留めウィジェットを削除する（ロック取得済み前提）。"""

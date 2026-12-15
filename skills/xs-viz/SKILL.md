@@ -12,7 +12,8 @@ ChatGPT の Intelligent UI と同じく、**答えの形は内容で決める。
 
 拡張呼び出しは対象インスタンスの絶対 CLI（例: `<xangi-cli> tool extension_request --id xangi-viz --capability xangi-viz.manage`）を使う。`scope` は現在のチャンネル ID またはセッション ID（不明なら `global`）。
 
-- `/xs-viz on` / `/xs-viz off`: `PUT /api/mode` に `{"scope": "<scope>", "enabled": true|false}` を送り、結果を 1 行で報告する。
+- `/xs-viz on` / `/xs-viz off`: `PUT /api/mode` に `{"scope": "<scope>", "enabled": true|false, "label": "<表示名>"}` を送り、結果を 1 行で報告する。`label` は管理画面に出す名前で、`Discord #<チャンネル名>` や `Web Chat` のように会話が分かる名前にする（分からなければ省く）。
+- 設定の削除（既定の OFF に戻す）: `DELETE /api/mode?scope=<scope>`。
 - `/xs-viz status`: `GET /api/mode?scope=<scope>` と `GET /api/widgets?limit=5` で状態と直近の図を報告する。
 - `/xs-viz <指示>`、「図にして」「グラフで見せて」など**ユーザーが明示的に図を求めた時**: モードに関係なく 1 枚作る。この時だけ `force: true` を付けてよい。
 

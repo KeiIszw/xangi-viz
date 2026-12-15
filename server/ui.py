@@ -10,7 +10,48 @@ xangi 本体の proxy（/api/extensions/xangi-viz/ui）経由でも単体起動�
 from __future__ import annotations
 
 import html
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
+
+
+# Discord のチャンネル/スレッド ID は 17〜20 桁の数字（snowflake）。名前が未登録の時の推定表示に使う。
+_SNOWFLAKE_RE = re.compile(r"^[0-9]{17,20}$")
+
+
+# 一覧のバッジに出すテンプレート名（内部名のままだと何の図か分かりにくいため）。
+_TYPE_LABELS = {
+    "function_slider": "数式スライダー",
+    "chart_interactive": "グラフ",
+    "flow_explorer": "フロー図",
+    "comparison_matrix": "比較表",
+    "calculator": "計算機",
+    "timeline": "タイムライン",
+    "step_explainer": "ステップ解説",
+    "quiz": "クイズ",
+}
+
+
+def describe_scope(scope: str, label: str) -> tuple[str, str]:
+    """スコープ ID から、画面に出す (名前, 種類) を返す。
+
+    ON/OFF を切り替えた AI が label（例: "Discord #chat1"）を渡していればそれを使う。
+    無い場合は ID の形から種類だけ推定し、数字の羅列をそのまま主表示にしない。
+    """
+    if scope == "global":
+        return (label or "全体の既定値", "すべての会話")
+    if _SNOWFLAKE_RE.match(scope):
+        return (label or "名前未登録の Discord チャンネル", "Discord")
+    return (label or "名前未登録の会話", "Web Chat などのセッション")
+
+
+def _format_jst(value: Any) -> str:
+    """'2026-12-15T14:16:47Z' 形式を日本時間 'MM/DD HH:MM' にする（不正値は空文字）。"""
+    try:
+        moment = datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    return moment.astimezone(timezone(timedelta(hours=9))).strftime("%m/%d %H:%M")
 
 
 def render_dashboard_html(widgets: list[dict[str, Any]], modes: list[dict[str, Any]]) -> str:
@@ -25,30 +66,36 @@ def render_dashboard_html(widgets: list[dict[str, Any]], modes: list[dict[str, A
     """
     mode_rows = []
     for mode in modes:
-        scope = html.escape(str(mode.get("scope", "global")))
+        raw_scope = str(mode.get("scope", "global"))
+        scope = html.escape(raw_scope)
+        name, kind = describe_scope(raw_scope, str(mode.get("label", "")))
         enabled = bool(mode.get("enabled", False))
-        badge_cls = "badge on" if enabled else "badge off"
-        badge_txt = "ON" if enabled else "OFF"
+        state_txt = "ON（必要な時に図を自動で出す）" if enabled else "OFF（頼んだ時だけ図を出す）"
+        updated = _format_jst(mode.get("updatedAt"))
         mode_rows.append(
             f"""<div class="mode-row">
-              <span class="scope-name">{scope}</span>
+              <div class="mode-left">
+                <span class="scope-name">{html.escape(name)}</span>
+                <span class="scope-meta">{html.escape(kind)} · ID {scope}{f" · {updated} 更新" if updated else ""}</span>
+              </div>
               <span class="mode-right">
-                <span class="{badge_cls}">{badge_txt}</span>
+                <span class="badge {'on' if enabled else 'off'}">{state_txt}</span>
                 <button type="button" class="btn" data-toggle-scope="{scope}" data-next="{'false' if enabled else 'true'}">
                   {'OFFにする' if enabled else 'ONにする'}
                 </button>
+                <button type="button" class="btn danger" data-delete-scope="{scope}" data-scope-name="{html.escape(name)}">削除</button>
               </span>
             </div>"""
         )
-    modes_html = "".join(mode_rows) if mode_rows else '<p class="empty">まだスコープ設定はありません（既定: OFF）。チャットで <code>/xs-viz on</code> を実行すると有効になります。</p>'
+    modes_html = "".join(mode_rows) if mode_rows else '<p class="empty">設定済みの会話はありません。チャットで <code>/xs-viz on</code> を実行すると、その会話が ON になってここに表示されます。</p>'
 
     widget_cards = []
     for item in widgets:
         wid = html.escape(str(item.get("id", "")))
         title = html.escape(str(item.get("title", "無題")))
         summary = html.escape(str(item.get("summary", "")))
-        wtype = html.escape(str(item.get("type", "")))
-        created_at = html.escape(str(item.get("createdAt", "")))[:19].replace("T", " ")
+        wtype = html.escape(_TYPE_LABELS.get(str(item.get("type", "")), str(item.get("type", ""))))
+        created_at = html.escape(_format_jst(item.get("createdAt")))
         pinned = bool(item.get("pinned", False))
         pin_label = "ピン解除" if pinned else "ピン留め"
         pin_badge = '<span class="badge pin">PIN</span>' if pinned else ""
@@ -61,7 +108,7 @@ def render_dashboard_html(widgets: list[dict[str, Any]], modes: list[dict[str, A
                   {pin_badge}
                 </div>
                 <p class="item-summary">{summary}</p>
-                <div class="item-meta">{created_at} UTC · {wid}</div>
+                <div class="item-meta">{created_at} 作成 · {wid}</div>
               </div>
               <div class="item-actions">
                 <a class="btn primary" data-widget-link="{wid}" href="service/ui/v/{wid}">開く</a>
@@ -138,7 +185,7 @@ h1 {{
 .lead {{
   margin: 0 0 18px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
 }}
 h2 {{
   margin: 20px 0 8px;
@@ -159,13 +206,18 @@ h2 {{
   border-bottom: 1px solid var(--border);
 }}
 .mode-row:last-child {{ border-bottom: none; }}
+.mode-left {{ display: flex; flex-direction: column; gap: 2px; min-width: 0; }}
+.scope-meta {{ font-size: 12.5px; color: var(--muted); }}
+.section-note {{ margin: -4px 0 10px; color: var(--muted); font-size: 13px; }}
 .scope-name {{
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
+  font-size: 14.5px;
+  font-weight: 600;
 }}
 .mode-right {{
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }}
 .item {{
@@ -196,7 +248,7 @@ h2 {{
   font-size: 12.5px;
 }}
 .item-meta {{
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }}
@@ -207,7 +259,7 @@ h2 {{
   flex-shrink: 0;
 }}
 .badge {{
-  font-size: 11px;
+  font-size: 12.5px;
   padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -225,7 +277,7 @@ h2 {{
   color: var(--text);
   border-radius: 6px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   text-decoration: none;
   cursor: pointer;
   min-height: 32px;
@@ -242,12 +294,14 @@ h2 {{
 <body>
 <div class="wrap">
   <h1>xangi-viz</h1>
-  <p class="lead">会話中のインタラクティブ図（JSON 駆動・低トークン生成）の一覧と ON/OFF 状態</p>
+  <p class="lead">会話の内容を、触って理解できる図（スライダー付きのグラフ・フロー図・比較表・計算機など）にする拡張です。ここでは会話ごとの自動表示の設定と、これまでに作った図を管理できます。</p>
 
-  <h2>ON / OFF モード状態</h2>
+  <h2>会話ごとの自動表示</h2>
+  <p class="section-note">ON の会話では、文章より図のほうが分かりやすい時だけ AI が自動で図を添えます。OFF でも「図にして」と頼めば作ります。削除すると OFF と同じ扱いに戻ります。</p>
   <section class="panel">{modes_html}</section>
 
-  <h2>生成済みの図（最大 30 件表示）</h2>
+  <h2>作成した図</h2>
+  <p class="section-note">新しい順に最大 30 件。ピン留めしていない図は 30 日後に自動で削除されます。</p>
   <section class="panel">{widgets_html}</section>
 </div>
 <script>
@@ -292,6 +346,18 @@ h2 {{
         method: 'POST',
         headers: {{ 'Content-Type': 'application/json' }},
         body: JSON.stringify({{ scope, enabled }}),
+      }});
+      location.reload();
+      return;
+    }}
+
+    if (target.dataset.deleteScope) {{
+      const scope = target.dataset.deleteScope;
+      if (!confirm(`「${{target.dataset.scopeName}}」の設定を削除しますか？（OFF と同じ扱いに戻ります）`)) return;
+      await fetch(`${{apiBase}}/mode/delete`, {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ scope }}),
       }});
       location.reload();
       return;

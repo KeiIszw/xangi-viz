@@ -133,7 +133,26 @@ def handle_api_request(
                 scope = body.get("scope")
                 if scope is not None and not isinstance(scope, str):
                     raise VizStorageError("'scope' は文字列で指定してください", 400)
-                return json_resp(200, storage.set_mode(scope, body["enabled"]))
+                label = body.get("label")
+                if label is not None and not isinstance(label, str):
+                    raise VizStorageError("'label' は文字列で指定してください", 400)
+                return json_resp(200, storage.set_mode(scope, body["enabled"], label))
+            if method == "DELETE":
+                scope = single("scope", "") or body.get("scope")
+                if not isinstance(scope, str) or not scope:
+                    raise VizStorageError("削除する 'scope' を指定してください", 400)
+                if not storage.delete_mode(scope):
+                    return json_resp(404, {"error": "そのスコープの設定はありません"})
+                return json_resp(200, {"deleted": True, "scope": scope})
+
+        # 管理画面からのスコープ削除（DELETE を通さない proxy 環境向けに POST でも受ける）
+        if normalized_path == "/api/mode/delete" and method == "POST":
+            scope = body.get("scope")
+            if not isinstance(scope, str) or not scope:
+                raise VizStorageError("削除する 'scope' を指定してください", 400)
+            if not storage.delete_mode(scope):
+                return json_resp(404, {"error": "そのスコープの設定はありません"})
+            return json_resp(200, {"deleted": True, "scope": scope})
 
         # 4. テンプレート一覧・オンデマンドスキーマ取得
         if method == "GET" and normalized_path == "/api/templates":

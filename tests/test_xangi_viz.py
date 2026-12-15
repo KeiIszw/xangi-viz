@@ -217,6 +217,18 @@ class TestHttpRuntime(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["enabled"])
 
+        # 表示名付きで保存され、名前を省いた更新では名前が残る。削除すると既定（OFF）に戻る
+        status, _, body = self._req("PUT", "/api/mode", {"scope": "123456789012345678", "enabled": True, "label": "Discord #chat1"})
+        self.assertEqual(json.loads(body)["label"], "Discord #chat1")
+        status, _, body = self._req("PUT", "/api/mode", {"scope": "123456789012345678", "enabled": False})
+        self.assertEqual(json.loads(body)["label"], "Discord #chat1")
+        status, _, page = self._req("GET", "/ui")
+        self.assertIn("Discord #chat1", page.decode("utf-8"))
+        status, _, _ = self._req("POST", "/api/mode/delete", {"scope": "123456789012345678"})
+        self.assertEqual(status, 200)
+        status, _, _ = self._req("POST", "/api/mode/delete", {"scope": "123456789012345678"})
+        self.assertEqual(status, 404)
+
         # テンプレート一覧とスキーマ取得
         status, _, body = self._req("GET", "/api/templates")
         self.assertEqual(status, 200)
