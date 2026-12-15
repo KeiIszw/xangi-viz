@@ -608,7 +608,9 @@ body {{
   margin: 0;
   /* チャット本文に溶け込むよう、外枠の余白と背景色を持たない（ChatGPT のインライン表示に寄せる） */
   padding: 2px;
-  background: transparent;
+  /* 背景は不透明にする。Web Chat の枠は既定で白なので、透明だとダークテーマでも白く見える。
+     --page-bg は xangi 本体から届くチャット画面の背景色、無ければテーマ既定の --bg。 */
+  background: var(--page-bg, var(--bg));
   color: var(--text);
   font-family: Inter, system-ui, -apple-system, "Noto Sans JP", sans-serif;
   font-size: 15px;
@@ -868,6 +870,24 @@ button.btn.followup {{ border-color: var(--accent); color: var(--accent); backgr
       document.documentElement.setAttribute('data-theme', saved);
     }}
   }} catch (_err) {{}}
+
+  // Web Chat の iframe（別オリジン）では上の localStorage が読めず、OS の配色しか分からない。
+  // xangi 本体が送る xangi.appearance（テーマと背景色）に合わせ、チャット画面と同じ配色・背景にする。
+  function applyAppearance(m) {{
+    if (m.colorScheme === 'dark' || m.colorScheme === 'light') document.documentElement.setAttribute('data-theme', m.colorScheme);
+    if (typeof m.background === 'string' && m.background.length < 64 && window.CSS && CSS.supports('color', m.background)) {{
+      document.documentElement.style.setProperty('--page-bg', m.background);
+    }}
+    const inner = document.querySelector('iframe.custom-frame');
+    if (inner && inner.contentWindow) inner.contentWindow.postMessage(m, '*');
+  }}
+  window.addEventListener('message', (ev) => {{
+    const m = ev.data;
+    if (ev.source === window.parent && m && m.type === 'xangi.appearance' && m.schemaVersion === 1) applyAppearance(m);
+  }});
+  if (window.parent && window.parent !== window) {{
+    window.parent.postMessage({{ type: 'xangi.appearance.request', schemaVersion: 1 }}, '*');
+  }}
 
   const app = document.getElementById('app');
   const headActions = document.getElementById('head-actions');

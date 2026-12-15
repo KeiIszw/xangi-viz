@@ -423,10 +423,12 @@ MAX_CUSTOM_BYTES = 60 * 1024
 # インラインの style / script と data: 画像だけを許す。親テーマに近い色を CSS 変数で渡す。
 _CUSTOM_HEAD = """<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <style>:root{--bg:#fff;--surface:#fff;--surface-2:#f1f0ec;--text:#2f2e2a;--muted:#6b6a64;--border:#d8d7d4;--accent:#155f9f}
-@media (prefers-color-scheme: dark){:root{--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5}}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]){--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5}}
+:root[data-theme=dark]{--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5}
 *{box-sizing:border-box}body{margin:0;padding:4px;background:transparent;color:var(--text);font:15px/1.55 Inter,system-ui,-apple-system,"Noto Sans JP",sans-serif}
 input,button,select{font:inherit}</style>
-<script>function xangiFollowup(text){parent.postMessage({type:'xangi-viz.followup',schemaVersion:1,text:String(text).slice(0,2000)},'*')}</script>"""
+<script>addEventListener('message',function(e){var m=e.data;if(e.source===parent&&m&&m.type==='xangi.appearance'&&(m.colorScheme==='dark'||m.colorScheme==='light'))document.documentElement.setAttribute('data-theme',m.colorScheme)});
+function xangiFollowup(text){parent.postMessage({type:'xangi-viz.followup',schemaVersion:1,text:String(text).slice(0,2000)},'*')}</script>"""
 
 
 def _validate_custom_html(raw: dict[str, Any], title: str, subtitle: str, summary: str) -> dict[str, Any]:
@@ -900,6 +902,11 @@ EXTRA_JS = r"""
       title: SPEC.title, style: `height:${SPEC.height}px`,
     });
     frame.srcdoc = SPEC.srcdoc;
+    // 内側の枠にも現在のテーマを伝える（チャットから届いた後に枠が読み込まれた場合のため）
+    frame.addEventListener('load', () => {
+      const theme = document.documentElement.getAttribute('data-theme');
+      if (theme) frame.contentWindow.postMessage({ type: 'xangi.appearance', schemaVersion: 1, colorScheme: theme }, '*');
+    });
     app.appendChild(frame);
     app.appendChild(el('p', { className: 'custom-note', text: '自由 HTML の図（テンプレート外）: ' + SPEC.whyCustom }));
   }
