@@ -135,7 +135,7 @@ class TestExtraTemplates(unittest.TestCase):
     """calculator / timeline / step_explainer / quiz の検証・価値判定・描画を確認する。"""
 
     def test_examples_pass_and_render(self) -> None:
-        for kind in ("calculator", "timeline", "step_explainer", "quiz", "explainer"):
+        for kind in ("calculator", "timeline", "step_explainer", "quiz", "explainer", "custom_html"):
             spec = validate_spec(TEMPLATE_CATALOG[kind]["example"])
             self.assertEqual(assess_value(spec), [], kind)
             self.assertIn("EXTRA_RENDERERS", render_widget_html(spec))
@@ -171,6 +171,32 @@ class TestExplainerImages(unittest.TestCase):
             for bad in ("https://example.com/a.png", "/etc/hostname", str(Path(root) / "missing.png")):
                 with self.assertRaises(TemplateValidationError):
                     embed_images(self._spec(bad), [Path(root)])
+
+
+class TestOpenIntelligentUiFeatures(unittest.TestCase):
+    """フォローアップ質問・値の根拠バッジ・自由 HTML 枠を確認する。"""
+
+    def test_followups_and_basis(self) -> None:
+        spec = validate_spec({**TEMPLATE_CATALOG["calculator"]["example"], "basis": "illustrative",
+                              "followups": [{"label": "この条件で聞く", "prompt": "{state} の時の注意点は？"}]})
+        page = render_widget_html(spec)
+        self.assertIn("xangi-viz.followup", page)
+        self.assertIn("仮の値（例示）", page)
+        with self.assertRaises(TemplateValidationError):
+            validate_spec({**TEMPLATE_CATALOG["calculator"]["example"], "basis": "made-up"})
+        with self.assertRaises(TemplateValidationError):
+            validate_spec({**TEMPLATE_CATALOG["calculator"]["example"], "followups": [{"label": "x"}] * 5})
+
+    def test_custom_html_is_isolated(self) -> None:
+        with self.assertRaises(TemplateValidationError):
+            validate_spec({"type": "custom_html", "html": "<p>x</p>"})  # whyCustom なし
+        spec = validate_spec({"type": "custom_html", "whyCustom": "3D", "html": "<p>x</p>",
+                              "js": "const s = '</script><img src=x onerror=alert(1)>';"})
+        self.assertNotIn("</script><img", spec["srcdoc"])
+        self.assertIn("connect-src 'none'", spec["srcdoc"])
+        page = render_widget_html(spec)
+        self.assertIn("allow-scripts", page)
+        self.assertNotIn("allow-same-origin", page)
 
 
 class TestMinimumFontSize(unittest.TestCase):
@@ -254,7 +280,7 @@ class TestHttpRuntime(unittest.TestCase):
         # テンプレート一覧とスキーマ取得
         status, _, body = self._req("GET", "/api/templates")
         self.assertEqual(status, 200)
-        self.assertEqual(len(json.loads(body)["templates"]), 9)
+        self.assertEqual(len(json.loads(body)["templates"]), 10)
 
         status, _, body = self._req("GET", "/api/templates/function_slider/schema")
         self.assertEqual(status, 200)

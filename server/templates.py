@@ -25,11 +25,13 @@ from spec_common import (  # 共有のエラー型・入力ヘルパー
     _require_number,
     _require_str,
 )
-from templates_extra import (  # calculator / timeline / step_explainer / quiz
+from templates_extra import (  # calculator / timeline / step_explainer / quiz / explainer
+    BASIS_LABELS,
     EXTRA_CATALOG,
     EXTRA_CSS,
     EXTRA_JS,
     EXTRA_VALIDATORS,
+    _validate_basis,
     assess_extra_value,
 )
 
@@ -183,7 +185,33 @@ def validate_spec(raw_spec: Any) -> dict[str, Any]:
     }
     spec = validators[widget_type](raw_spec, title, subtitle, summary)
     spec["takeaway"] = takeaway
+    spec["followups"] = _validate_followups(raw_spec.get("followups"))
+    # 図全体の値の根拠（出典 / 計算 / 仮の値 / 入力値）。見出しにバッジで出す。
+    spec["basis"] = _validate_basis(raw_spec.get("basis"), "basis")
+    spec["basisNote"] = _require_str(raw_spec, "basisNote", default="")[:120]
     return spec
+
+
+def _validate_followups(raw: Any) -> list[dict[str, str]]:
+    """図の下に出す「この条件で質問する」ボタン（最大 4 個）を検証する。
+
+    prompt 内の {key} は押した時点の図の値（スライダー・入力・選択）に、{state} は値の一覧に置き換わる。
+    ボタンは押された時だけチャット入力欄へ文を入れ、自動送信はしない（xangi 本体側で送信はユーザーが行う）。
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > 4:
+        raise TemplateValidationError("'followups' は 0〜4 個の配列で指定してください")
+    result = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise TemplateValidationError(f"followups[{index}] はオブジェクトで指定してください")
+        label = _require_str(item, "label", required=True)[:40]
+        prompt = _require_str(item, "prompt", required=True)
+        if len(prompt) > 600:
+            raise TemplateValidationError(f"followups[{index}].prompt が長すぎます（最大 600 文字）")
+        result.append({"label": label, "prompt": prompt})
+    return result
 
 
 def assess_value(spec: dict[str, Any]) -> list[str]:
@@ -795,6 +823,15 @@ input[type="range"] {{
   border: 1px solid var(--border);
   color: var(--muted);
 }}
+.followups {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }}
+button.btn.followup {{ border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }}
+.followup-status {{ margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }}
+.followup-status:empty {{ display: none; }}
+.basis-line {{ margin: -4px 0 12px; font-size: 12.5px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
+.basis-badge {{ display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }}
+.basis-badge.sourced {{ border-color: var(--c2); color: var(--c2); }}
+.basis-badge.calculated {{ border-color: var(--accent); color: var(--accent); }}
+.basis-badge.illustrative {{ border-color: var(--c1); color: var(--c1); }}
 {EXTRA_CSS}
 @media (max-width: 560px) {{
   body {{ padding: 0; }}
@@ -813,6 +850,7 @@ input[type="range"] {{
     <div class="head-actions" id="head-actions"></div>
   </div>
   {f'<p class="takeaway">{escaped_takeaway}</p>' if escaped_takeaway else ''}
+  {f'<p class="basis-line"><span class="basis-badge {spec["basis"]}">{BASIS_LABELS[spec["basis"]]}</span>{html.escape(spec.get("basisNote", ""))}</p>' if spec.get("basis") else ''}
   <div id="app"></div>
 </div>
 <script>
@@ -1045,6 +1083,7 @@ input[type="range"] {{
   function renderFunctionSlider() {{
     const state = {{}};
     for (const p of SPEC.params) state[p.key] = p.default;
+    setStateProvider(() => Object.fromEntries(SPEC.params.map((p) => [p.label || p.key, fmtNum(state[p.key]) + (p.unit ? ' ' + p.unit : '')])));
     const hidden = new Set();
     let hoverX = null;
 
@@ -1928,6 +1967,15 @@ input[type="range"] {{
   function renderComparisonMatrix() {{
     const weights = {{}};
     for (const c of SPEC.criteria) weights[c.key] = c.weight;
+    setStateProvider(() => {{
+      const totalW = SPEC.criteria.reduce((acc, c) => acc + weights[c.key], 0) || 1;
+      const top = SPEC.options.map((o) => ({{ name: o.name, score: SPEC.criteria.reduce((a, c) => a + (o.scores[c.key] || 0) * weights[c.key], 0) / totalW }}))
+        .sort((a, b) => b.score - a.score)[0];
+      const out = {{}};
+      for (const c of SPEC.criteria) out['重み:' + c.label] = fmtNum(weights[c.key]);
+      out['1位'] = top ? top.name : '';
+      return out;
+    }});
 
     const resetBtn = el('button', {{
       className: 'btn', type: 'button', text: '重みをリセット',
@@ -1997,12 +2045,54 @@ input[type="range"] {{
     draw();
   }}
 
+  // ===== 図の現在値（フォローアップ質問の差し込み用）。各レンダラーが上書きする =====
+  let currentState = () => ({{}});
+  const BASIS = {_safe_json_for_script(BASIS_LABELS)};
+  function setStateProvider(fn) {{ currentState = fn; }}
+
 {EXTRA_JS}
   if (SPEC.type === 'function_slider') renderFunctionSlider();
   else if (SPEC.type === 'chart_interactive') renderChartInteractive();
   else if (SPEC.type === 'flow_explorer') renderFlowExplorer();
   else if (SPEC.type === 'comparison_matrix') renderComparisonMatrix();
   else if (EXTRA_RENDERERS[SPEC.type]) EXTRA_RENDERERS[SPEC.type]();
+
+  // ===== フォローアップ・ブリッジ =====
+  // Web Chat 内（iframe）では親画面へ postMessage し、xangi 本体が入力欄に文を入れる（自動送信しない）。
+  // 単独表示（Discord の閲覧 URL など）では親がいないので、クリップボードへコピーする。
+  function fillPrompt(template) {{
+    const values = currentState();
+    const all = Object.entries(values).map(([k, v]) => `${{k}}=${{v}}`).join('、');
+    return template.replace(/\{{(\w+)\}}/g, (m, key) => key === 'state' ? all : (key in values ? String(values[key]) : m));
+  }}
+  function sendFollowup(text, statusEl) {{
+    const embedded = window.parent && window.parent !== window;
+    if (embedded) {{
+      window.parent.postMessage({{ type: 'xangi-viz.followup', schemaVersion: 1, text }}, '*');
+      statusEl.textContent = 'チャットの入力欄に入れました。内容を確認して送信してください。';
+      return;
+    }}
+    const done = () => {{ statusEl.textContent = '質問文をコピーしました。チャットに貼り付けて送ってください。'; }};
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, () => {{ statusEl.textContent = text; }});
+    else statusEl.textContent = text;
+  }}
+  if (SPEC.followups && SPEC.followups.length) {{
+    const status = el('p', {{ className: 'followup-status', role: 'status' }});
+    const bar = el('div', {{ className: 'followups' }}, SPEC.followups.map((f) => el('button', {{
+      className: 'btn followup', type: 'button', text: '↗ ' + f.label,
+      title: '押すとこの条件で AI への質問文を作ります',
+      onClick: () => sendFollowup(fillPrompt(f.prompt), status),
+    }})));
+    app.append(bar, status);
+  }}
+  // custom_html の内側の枠からの依頼は、親画面へ中継する（内側は別オリジンで xangi に直接触れない）。
+  window.addEventListener('message', (ev) => {{
+    const inner = document.querySelector('iframe.custom-frame');
+    const m = ev.data;
+    if (!inner || ev.source !== inner.contentWindow || !m || m.type !== 'xangi-viz.followup' || typeof m.text !== 'string') return;
+    const status = document.querySelector('.followup-status') || app.appendChild(el('p', {{ className: 'followup-status', role: 'status' }}));
+    sendFollowup(m.text.slice(0, 2000), status);
+  }});
 }})();
 </script>
 </body>

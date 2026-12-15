@@ -10,6 +10,8 @@ ChatGPT の Intelligent UI や Claude のインライン図で多用される部
 - explainer      : 番号付きセクションにカード（画像・大きな数字・一本道の手順・棒比較・
                    カード一覧・縦タイムライン・選択で変わる結果・出典）を積む解説ページ。
                    ChatGPT Intelligent UI の「記事を視覚化」画面にならい、線の入り組んだ図を避ける。
+- custom_html    : 上の型で表せない時だけ使う自由 HTML/CSS/JS（3D の回転模型・独自シミュレーション等）。
+                   内側の iframe（sandbox="allow-scripts"、別オリジン扱い）に入れ、CSP で外部通信を禁じる。
 
 検証（Python）と描画（JS 文字列）をこのモジュールにまとめ、templates.py の
 render_widget_html() が EXTRA_CSS / EXTRA_JS を単一 HTML に埋め込む。
@@ -20,7 +22,7 @@ compileExpr / fmtNum / COLORS をそのまま使える。f-string ではない�
 from __future__ import annotations
 
 import base64
-import mimetypes
+import html as html_lib
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,25 @@ from spec_common import TemplateValidationError, _require_number, _require_str
 # スキーマ例（GET /api/templates/<type>/schema で 1 種ずつ返す）
 # ---------------------------------------------------------------------------
 EXTRA_CATALOG: dict[str, dict[str, Any]] = {
+    "custom_html": {
+        "type": "custom_html",
+        "label": "自由 HTML（最後の手段）",
+        "description": (
+            "既存テンプレートで表せない時だけ使う。whyCustom に理由を必ず書く。css / html / js は合計 60KB まで。"
+            "外部通信・外部ライブラリは使えない（canvas / SVG / DOM のみ）。xangiFollowup(text) で質問文をチャット入力欄へ送れる。"
+            "テーマ色は CSS 変数 --bg --surface --text --muted --border --accent が使える。"
+        ),
+        "example": {
+            "type": "custom_html",
+            "title": "振り子の位相",
+            "takeaway": "長さを変えると周期が √L に比例して変わる",
+            "whyCustom": "時間発展のアニメーションは既存テンプレートにない",
+            "height": 320,
+            "css": "canvas{width:100%;height:240px;display:block}label{font-size:14px}",
+            "html": "<canvas id=c width=600 height=240></canvas><label>長さ L <input id=L type=range min=0.2 max=2 step=0.1 value=1></label>",
+            "js": "const c=document.getElementById('c'),x=c.getContext('2d'),L=document.getElementById('L');let t=0;function f(){t+=0.016;const l=+L.value,a=0.6*Math.cos(Math.sqrt(9.8/l)*t);x.clearRect(0,0,600,240);x.beginPath();x.moveTo(300,10);const px=300+Math.sin(a)*l*100,py=10+Math.cos(a)*l*100;x.lineTo(px,py);x.strokeStyle=getComputedStyle(document.body).color;x.stroke();x.beginPath();x.arc(px,py,10,0,7);x.fill();requestAnimationFrame(f)}f();",
+        },
+    },
     "explainer": {
         "type": "explainer",
         "label": "カード解説ページ",
@@ -249,13 +270,25 @@ def _validate_quiz(raw: dict[str, Any], title: str, subtitle: str, summary: str)
 _BLOCK_KINDS = ("hero", "image", "text", "callout", "stats", "steps", "bars", "cards", "timeline", "choice", "sources")
 
 
+# 値の根拠の種類（Open Intelligent UI の provenance 表示に倣う）。仮の値を本物のデータに見せないために使う。
+BASIS_LABELS = {"sourced": "出典の値", "calculated": "計算値", "illustrative": "仮の値（例示）", "user": "入力された値"}
+
+
+def _validate_basis(value: Any, where: str) -> str:
+    if value in (None, ""):
+        return ""
+    if value not in BASIS_LABELS:
+        raise TemplateValidationError(f"{where} は {', '.join(BASIS_LABELS)} のいずれかにしてください")
+    return value
+
+
 def _validate_block(item: Any, where: str) -> dict[str, Any]:
     """explainer の 1 ブロックを検証・正規化する。種類ごとに必要な項目だけを残す。"""
     item = _require_obj(item, where)
     kind = _require_str(item, "kind", required=True)
     if kind not in _BLOCK_KINDS:
         raise TemplateValidationError(f"{where}.kind '{kind}' は未対応です。対応: {', '.join(_BLOCK_KINDS)}")
-    block: dict[str, Any] = {"kind": kind}
+    block: dict[str, Any] = {"kind": kind, "basis": _validate_basis(item.get("basis"), f"{where}.basis")}
     if kind in ("hero", "image"):
         block["image"] = _require_str(item, "image", required=True)
         block["caption"] = _require_str(item, "caption", default="")
@@ -384,7 +417,38 @@ def embed_images(spec: dict[str, Any], allowed_roots: list[Path]) -> dict[str, A
     return spec
 
 
+MAX_CUSTOM_BYTES = 60 * 1024
+
+# 内側の文書の固定部分。CSP で外部への通信（fetch・画像・フォント・フォーム送信・遷移）を禁じ、
+# インラインの style / script と data: 画像だけを許す。親テーマに近い色を CSS 変数で渡す。
+_CUSTOM_HEAD = """<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<style>:root{--bg:#fff;--surface:#fff;--surface-2:#f1f0ec;--text:#2f2e2a;--muted:#6b6a64;--border:#d8d7d4;--accent:#155f9f}
+@media (prefers-color-scheme: dark){:root{--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5}}
+*{box-sizing:border-box}body{margin:0;padding:4px;background:transparent;color:var(--text);font:15px/1.55 Inter,system-ui,-apple-system,"Noto Sans JP",sans-serif}
+input,button,select{font:inherit}</style>
+<script>function xangiFollowup(text){parent.postMessage({type:'xangi-viz.followup',schemaVersion:1,text:String(text).slice(0,2000)},'*')}</script>"""
+
+
+def _validate_custom_html(raw: dict[str, Any], title: str, subtitle: str, summary: str) -> dict[str, Any]:
+    why = _require_str(raw, "whyCustom", required=True)
+    css = _require_str(raw, "css", default="")
+    body = _require_str(raw, "html", required=True)
+    js = _require_str(raw, "js", default="")
+    if len((css + body + js).encode("utf-8")) > MAX_CUSTOM_BYTES:
+        raise TemplateValidationError(f"css / html / js の合計が {MAX_CUSTOM_BYTES // 1024}KB を超えています")
+    height = raw.get("height", 360)
+    height = int(height) if isinstance(height, (int, float)) and not isinstance(height, bool) else 360
+    # 閉じタグで内側の <style> / <script> を抜け出されないよう "</" を無害化する。
+    css_safe = css.replace("</", "<\\/")
+    js_safe = js.replace("</", "<\\/")
+    srcdoc = (f"<!doctype html><html lang=\"ja\"><head>{_CUSTOM_HEAD}<style>{css_safe}</style></head>"
+              f"<body>{body}<script>{js_safe}</script></body></html>")
+    return {**_base(raw, "custom_html", title, subtitle, summary), "whyCustom": why,
+            "height": min(max(height, 160), 1400), "srcdoc": srcdoc}
+
+
 EXTRA_VALIDATORS = {
+    "custom_html": _validate_custom_html,
     "explainer": _validate_explainer,
     "calculator": _validate_calculator,
     "timeline": _validate_timeline,
@@ -508,6 +572,10 @@ EXTRA_CSS = """
 .ex-choice-v { font-size: 26px; font-weight: 700; }
 .ex-src { margin: 0; padding-left: 18px; font-size: 13px; }
 .ex-src a { color: var(--accent); word-break: break-all; }
+.ex-basis-wrap { margin-top: 10px; }
+.custom-frame { display: block; width: 100%; border: 0; border-radius: 12px; background: transparent; }
+.custom-note { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+.ex-basis-wrap > .ex-block, .ex-basis-wrap > .ex-cards { margin-top: 4px; }
 """
 
 EXTRA_JS = r"""
@@ -518,6 +586,13 @@ EXTRA_JS = r"""
     const outs = SPEC.outputs.map((o) => {
       try { return { ...o, fn: compileExpr(o.expr), err: null }; }
       catch (err) { return { ...o, fn: null, err: String(err.message || err) }; }
+    });
+    let lastScope = { ...env };
+    setStateProvider(() => {
+      const out = {};
+      for (const inp of SPEC.inputs) out[inp.label] = fmtNum(env[inp.key]) + (inp.unit ? ' ' + inp.unit : '');
+      for (const o of outs) out[o.label] = (Number.isFinite(lastScope[o.key]) ? fmt(lastScope[o.key], o.digits) : '—') + (o.unit ? ' ' + o.unit : '');
+      return out;
     });
     const tiles = el('div', { className: 'calc-grid' });
     const valueEls = {};
@@ -530,15 +605,20 @@ EXTRA_JS = r"""
       ]));
     }
     const controls = el('div', { className: 'controls' });
+    const setters = [];
+    headActions.appendChild(el('button', { className: 'btn', type: 'button', text: '初期値に戻す', onClick: () => setters.forEach((f) => f()) }));
     for (const inp of SPEC.inputs) {
       const num = el('input', { className: 'num-input', type: 'number', min: inp.min, max: inp.max, step: inp.step, value: inp.default,
         'aria-label': inp.label });
       const range = el('input', { type: 'range', min: inp.min, max: inp.max, step: inp.step, value: inp.default, 'aria-label': inp.label });
+      // 空欄・数値以外は無視して直前の値に戻し、範囲外は min/max に収める（NaN や古い結果を正しい値として見せない）。
       const set = (raw) => {
-        const v = parseFloat(raw);
-        if (!Number.isFinite(v)) return;
+        const parsed = typeof raw === 'number' ? raw : parseFloat(raw);
+        if (!Number.isFinite(parsed)) { num.value = String(env[inp.key]); return; }
+        const v = Math.min(Math.max(parsed, inp.min), inp.max);
         env[inp.key] = v; num.value = String(v); range.value = String(v); compute();
       };
+      setters.push(() => set(inp.default));
       range.addEventListener('input', (ev) => set(ev.target.value));
       num.addEventListener('change', (ev) => set(ev.target.value));
       controls.appendChild(el('div', { className: 'slider-row' }, [
@@ -558,8 +638,9 @@ EXTRA_JS = r"""
         let v = NaN;
         if (o.fn) { try { v = o.fn(scope); } catch (_e) { v = NaN; } }
         scope[o.key] = v;
-        valueEls[o.key].textContent = o.err ? '式エラー' : fmt(v, o.digits);
+        valueEls[o.key].textContent = o.err ? '式エラー' : Number.isFinite(v) ? fmt(v, o.digits) : '計算不可';
       }
+      lastScope = scope;
     }
     app.append(tiles, controls);
     compute();
@@ -713,6 +794,8 @@ EXTRA_JS = r"""
 
   // ===== explainer: 番号付きセクション × カード（Intelligent UI の記事視覚化に倣う） =====
   function renderExplainer() {
+    const picked = {};
+    setStateProvider(() => ({ ...picked }));
     if (SPEC.kicker) {
       const head = document.querySelector('.head > div');
       if (head) head.prepend(el('p', { className: 'ex-kicker', text: SPEC.kicker }));
@@ -781,7 +864,8 @@ EXTRA_JS = r"""
         const opts = el('div', { className: 'ex-choice-opts', role: 'radiogroup', 'aria-label': b.label || '選択' }, b.options.map((o, i) => {
           const input = el('input', { type: 'radio', name, value: String(i) });
           if (i === 0) input.checked = true;
-          input.addEventListener('change', () => show(o));
+          input.addEventListener('change', () => { show(o); picked[b.label || '選択'] = `${o.label}（${o.value}）`; });
+          if (i === 0) picked[b.label || '選択'] = `${o.label}（${o.value}）`;
           return el('label', {}, [input, o.label]);
         }));
         show(b.options[0]);
@@ -798,13 +882,30 @@ EXTRA_JS = r"""
       const box = el('section', { className: 'ex-section' }, [
         sec.heading ? el('h2', { className: 'ex-h' }, [el('span', { className: 'ex-num', text: String(i + 1).padStart(2, '0') + ' —' }), sec.heading]) : null,
         sec.lead ? el('p', { className: 'ex-lead', text: sec.lead }) : null,
-        ...sec.blocks.map((b) => builders[b.kind](b)),
+        ...sec.blocks.map((b) => {
+          const node = builders[b.kind](b);
+          if (!b.basis) return node;
+          // 根拠バッジはブロックの直前に小さく出す（カード一覧などのグリッドを崩さないため外側に置く）
+          return el('div', { className: 'ex-basis-wrap' }, [el('span', { className: 'basis-badge ' + b.basis, text: BASIS[b.basis] }), node]);
+        }),
       ]);
       app.appendChild(box);
     });
   }
 
+  // ===== custom_html: 内側の iframe（別オリジン・CSP で外部通信なし）に自由 HTML を表示 =====
+  function renderCustomHtml() {
+    const frame = el('iframe', {
+      className: 'custom-frame', sandbox: 'allow-scripts', referrerpolicy: 'no-referrer',
+      title: SPEC.title, style: `height:${SPEC.height}px`,
+    });
+    frame.srcdoc = SPEC.srcdoc;
+    app.appendChild(frame);
+    app.appendChild(el('p', { className: 'custom-note', text: '自由 HTML の図（テンプレート外）: ' + SPEC.whyCustom }));
+  }
+
   const EXTRA_RENDERERS = {
+    custom_html: renderCustomHtml,
     explainer: renderExplainer,
     calculator: renderCalculator,
     timeline: renderTimeline,
