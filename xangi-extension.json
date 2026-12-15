@@ -2,6 +2,7 @@
   "schemaVersion": 2,
   "id": "xangi-viz",
   "displayName": "xangi-viz",
+  "description": "会話の内容を、触って理解できるインタラクティブな図にする拡張です。数式スライダー・グラフ（折れ線/棒/散布図）・フロー図・重み付き比較表の4種類を、AIが書く短いJSONから生成します。Web Chatではチャット内に埋め込み表示、Discordでは閲覧リンクで開けます。/xs-viz on|off でチャンネルごとに自動生成を切り替えられます。",
   "icon": "assets/icon.svg",
   "version": "0.1.0",
   "entrypoint": "scripts/xangi-extension",
@@ -12,7 +13,9 @@
     "instructions": "XANGI_SETUP.md"
   },
   "permissions": [
-    "Store interactive visualization HTML files and ON/OFF mode state in workspace-scoped storage"
+    "生成した図のHTMLとメタデータを <workspace>/.xangi/extensions/data/xangi-viz/ に保存する（ピン留めしない図は30日で自動削除）",
+    "チャンネル・セッションごとのON/OFF状態を同じ保存先に記録する",
+    "外部サービスやCDNへの通信は行わない"
   ],
   "capabilities": [
     {
