@@ -1475,19 +1475,102 @@ input[type="range"] {{
     const detailBox = el('div', {{ className: 'detail-box' }});
     app.append(plotWrap, detailBox);
 
+    function estimateTextW(str, fontSize) {{
+      let w = 0;
+      for (const ch of String(str || '')) {{
+        w += ch.charCodeAt(0) <= 0x7f ? fontSize * 0.58 : fontSize * 1.02;
+      }}
+      return w;
+    }}
+
+    // ノード幅に合わせて最大2行へ折り返し、枠外はみ出しを防ぐ。
+    function wrapLabel(str, maxW, fontSize) {{
+      const text = String(str || '');
+      if (estimateTextW(text, fontSize) <= maxW) return [text];
+      const lines = [];
+      let cur = '';
+      for (const ch of text) {{
+        if (estimateTextW(cur + ch, fontSize) > maxW && cur.length > 0) {{
+          lines.push(cur);
+          cur = ch;
+          if (lines.length === 1) {{
+            // 2行目は収まる範囲＋省略記号にする
+            let rest = cur;
+            const remainIdx = lines[0].length + 1;
+            const tail = text.slice(remainIdx);
+            for (const c2 of tail) {{
+              if (estimateTextW(rest + c2 + '…', fontSize) > maxW) {{
+                lines.push(rest + '…');
+                return lines;
+              }}
+              rest += c2;
+            }}
+            lines.push(rest);
+            return lines;
+          }}
+        }} else {{
+          cur += ch;
+        }}
+      }}
+      if (cur) lines.push(cur);
+      return lines.slice(0, 2);
+    }}
+
     function draw() {{
-      const colW = 190, rowH = 82, nodeW = 148, nodeH = 48;
+      // エッジラベル幅に応じて列間ギャップを動的確保し、ノード矩形とラベルの重なりを防ぐ。
+      const nodeW = 164, nodeH = 54, rowGap = 58;
+      const maxEdgeLabelW = edges.reduce((m, e) => Math.max(m, estimateTextW(e.label || '', 11)), 0);
+      const colGap = Math.max(96, Math.min(168, Math.ceil(maxEdgeLabelW) + 34));
+      const colW = nodeW + colGap;
+      const rowH = nodeH + rowGap;
+
+      const colIndex = new Map();
+      const rowInfo = new Map();
+      sortedLayerKeys.forEach((lk, ci) => {{
+        const colNodes = layers.get(lk);
+        colNodes.forEach((n, ri) => {{
+          colIndex.set(n.id, ci);
+          rowInfo.set(n.id, {{ ri, count: colNodes.length }});
+        }});
+      }});
+
+      // 逆向きエッジ（フィードバック等）と中間列を跨ぐスキップエッジの本数を先に数え、上下に専用迂回レーンを確保する。
+      const backLaneEdgeIdx = [];
+      const topSkipEdgeIdx = [];
+      edges.forEach((e, idx) => {{
+        if (e.from === e.to) {{
+          topSkipEdgeIdx.push(idx);
+          return;
+        }}
+        const ciA = colIndex.get(e.from);
+        const ciB = colIndex.get(e.to);
+        const rA = rowInfo.get(e.from);
+        const rB = rowInfo.get(e.to);
+        if (ciA > ciB) {{
+          // すぐ左列かつ明確に下側のノードへ下りるケース（例: 出力 -> センサ）は下レーン不要で直接 L 字接続する。
+          const directDownLeft = (ciA - ciB === 1) && (rA.ri < rB.ri || (rA.count < rB.count && rB.ri === rB.count - 1)) && (rA.ri === rA.count - 1);
+          if (!directDownLeft) backLaneEdgeIdx.push(idx);
+        }} else if (ciB - ciA > 1) {{
+          topSkipEdgeIdx.push(idx);
+        }}
+      }});
+
+      const laneStep = 40;
+      const padX = 40;
+      const padTop = 36 + topSkipEdgeIdx.length * laneStep;
+      const padBottom = 36 + backLaneEdgeIdx.length * laneStep;
       const maxRows = Math.max(...sortedLayerKeys.map((k) => layers.get(k).length), 1);
-      const W = Math.max(520, sortedLayerKeys.length * colW + 40);
-      const H = Math.max(180, maxRows * rowH + 40);
+      const contentH = maxRows * rowH - rowGap;
+      const W = Math.max(560, sortedLayerKeys.length * colW - colGap + padX * 2);
+      const H = Math.max(220, padTop + contentH + padBottom);
 
       const pos = new Map();
       sortedLayerKeys.forEach((lk, ci) => {{
         const colNodes = layers.get(lk);
-        const totalH = colNodes.length * rowH;
-        const startY = (H - totalH) / 2 + rowH / 2;
+        const colContentH = colNodes.length * rowH - rowGap;
+        const startY = padTop + (contentH - colContentH) / 2 + nodeH / 2;
         colNodes.forEach((n, ri) => {{
-          pos.set(n.id, {{ x: 30 + ci * colW + nodeW / 2, y: startY + ri * rowH }});
+          pos.set(n.id, {{ x: padX + ci * colW + nodeW / 2, y: startY + ri * rowH }});
         }});
       }});
 
@@ -1512,34 +1595,191 @@ input[type="range"] {{
       ]);
       svg.appendChild(defs);
 
-      // エッジ描画
+      const edgeLayer = svgEl('g');
+      const nodeLayer = svgEl('g');
+      const labelLayer = svgEl('g');
+      svg.append(edgeLayer, nodeLayer, labelLayer);
+
+      const backLaneMap = new Map(backLaneEdgeIdx.map((edgeIdx, i) => [edgeIdx, i]));
+      const topLaneMap = new Map(topSkipEdgeIdx.map((edgeIdx, i) => [edgeIdx, i]));
+      const baseBottomY = padTop + contentH + 34;
+      const baseTopY = padTop - 34;
+      const placedLabels = [];
+
+      // 角丸折れ線パスを生成する（戻り矢印や迂回レーンがノードを横切らないようにするため）。
+      function roundedOrthPath(pts, radius = 12) {{
+        if (pts.length < 2) return '';
+        let d = `M ${{pts[0].x.toFixed(1)}} ${{pts[0].y.toFixed(1)}}`;
+        for (let i = 1; i < pts.length - 1; i++) {{
+          const p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1];
+          const v1x = p0.x - p1.x, v1y = p0.y - p1.y;
+          const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
+          const l1 = Math.hypot(v1x, v1y) || 1;
+          const l2 = Math.hypot(v2x, v2y) || 1;
+          const r = Math.min(radius, l1 / 2, l2 / 2);
+          const ax = p1.x + (v1x / l1) * r, ay = p1.y + (v1y / l1) * r;
+          const bx = p1.x + (v2x / l2) * r, by = p1.y + (v2y / l2) * r;
+          d += ` L ${{ax.toFixed(1)}} ${{ay.toFixed(1)}} Q ${{p1.x.toFixed(1)}} ${{p1.y.toFixed(1)}}, ${{bx.toFixed(1)}} ${{by.toFixed(1)}}`;
+        }}
+        const last = pts[pts.length - 1];
+        d += ` L ${{last.x.toFixed(1)}} ${{last.y.toFixed(1)}}`;
+        return d;
+      }}
+
+      // エッジ描画（線のみ先に描き、ラベルは背景ピル付きで最前面へ配置する）
       edges.forEach((e, idx) => {{
         const a = pos.get(e.from);
         const b = pos.get(e.to);
         if (!a || !b) return;
         const hi = connectedEdges.has(idx);
-        const x1 = a.x + nodeW / 2;
-        const y1 = a.y;
-        const x2 = b.x - nodeW / 2 - 4;
-        const y2 = b.y;
-        const mx = (x1 + x2) / 2;
-        svg.appendChild(svgEl('path', {{
-          d: `M ${{x1}} ${{y1}} C ${{mx}} ${{y1}}, ${{mx}} ${{y2}}, ${{x2}} ${{y2}}`,
+        const ciA = colIndex.get(e.from);
+        const ciB = colIndex.get(e.to);
+        const rA = rowInfo.get(e.from);
+        const rB = rowInfo.get(e.to);
+
+        let d = '';
+        let lx = (a.x + b.x) / 2;
+        let ly = (a.y + b.y) / 2;
+
+        if (e.from === e.to) {{
+          // 自己ループ: 上側へ弧を描く
+          const laneY = baseTopY - (topLaneMap.get(idx) || 0) * laneStep;
+          const x1 = a.x - 18, y1 = a.y - nodeH / 2;
+          const x2 = a.x + 18, y2 = a.y - nodeH / 2 - 4;
+          d = roundedOrthPath([{{ x: x1, y: y1 }}, {{ x: x1, y: laneY }}, {{ x: x2, y: laneY }}, {{ x: x2, y: y2 }}], 10);
+          lx = a.x;
+          ly = laneY;
+        }} else if (ciA === ciB) {{
+          // 同一列の上下接続
+          if (Math.abs(rA.ri - rB.ri) === 1) {{
+            const down = b.y > a.y;
+            const y1 = a.y + (down ? nodeH / 2 : -nodeH / 2);
+            const y2 = b.y + (down ? -nodeH / 2 - 4 : nodeH / 2 + 4);
+            d = `M ${{a.x}} ${{y1}} L ${{b.x}} ${{y2}}`;
+            lx = a.x;
+            ly = (y1 + y2) / 2;
+          }} else {{
+            const sideX = a.x + nodeW / 2 + 26;
+            d = roundedOrthPath([
+              {{ x: a.x + nodeW / 2, y: a.y }},
+              {{ x: sideX, y: a.y }},
+              {{ x: sideX, y: b.y }},
+              {{ x: b.x + nodeW / 2 + 4, y: b.y }},
+            ], 12);
+            lx = sideX;
+            ly = (a.y + b.y) / 2;
+          }}
+        }} else if (ciA > ciB) {{
+          // 逆向きエッジ（フィードバック等）
+          if (!backLaneMap.has(idx)) {{
+            // すぐ左列かつ下側のノードへ直接 L 字接続（例: 出力 -> センサ）
+            const x1 = a.x, y1 = a.y + nodeH / 2;
+            const x2 = b.x + nodeW / 2 + 4, y2 = b.y;
+            d = roundedOrthPath([{{ x: x1, y: y1 }}, {{ x: x1, y: y2 }}, {{ x: x2, y: y2 }}], 14);
+            lx = (x1 + x2) / 2;
+            ly = y2;
+          }} else {{
+            // 下側の専用レーンを迂回してノード横断を回避
+            const laneY = baseBottomY + backLaneMap.get(idx) * laneStep;
+            const pts = [];
+            const hasNodeBelowA = rA.ri < rA.count - 1;
+            const hasNodeBelowB = rB.ri < rB.count - 1;
+            if (hasNodeBelowA) {{
+              const escX = a.x + nodeW / 2 + 18;
+              pts.push({{ x: a.x + nodeW / 2, y: a.y + 8 }}, {{ x: escX, y: a.y + 8 }}, {{ x: escX, y: laneY }});
+            }} else {{
+              pts.push({{ x: a.x, y: a.y + nodeH / 2 }}, {{ x: a.x, y: laneY }});
+            }}
+            if (hasNodeBelowB) {{
+              const entX = b.x - nodeW / 2 - 18;
+              pts.push({{ x: entX, y: laneY }}, {{ x: entX, y: b.y + 8 }}, {{ x: b.x - nodeW / 2 - 4, y: b.y + 8 }});
+            }} else {{
+              pts.push({{ x: b.x, y: laneY }}, {{ x: b.x, y: b.y + nodeH / 2 + 4 }});
+            }}
+            d = roundedOrthPath(pts, 14);
+            lx = (a.x + b.x) / 2;
+            ly = laneY;
+          }}
+        }} else if (topLaneMap.has(idx)) {{
+          // 順方向スキップエッジ（複数列跨ぎ）: 上側専用レーンを迂回して中間ノードとの重なりを回避
+          const laneY = baseTopY - topLaneMap.get(idx) * laneStep;
+          const pts = [];
+          const hasNodeAboveA = rA.ri > 0;
+          const hasNodeAboveB = rB.ri > 0;
+          if (hasNodeAboveA) {{
+            const escX = a.x + nodeW / 2 + 18;
+            pts.push({{ x: a.x + nodeW / 2, y: a.y - 8 }}, {{ x: escX, y: a.y - 8 }}, {{ x: escX, y: laneY }});
+          }} else {{
+            pts.push({{ x: a.x, y: a.y - nodeH / 2 }}, {{ x: a.x, y: laneY }});
+          }}
+          if (hasNodeAboveB) {{
+            const entX = b.x - nodeW / 2 - 18;
+            pts.push({{ x: entX, y: laneY }}, {{ x: entX, y: b.y - 8 }}, {{ x: b.x - nodeW / 2 - 4, y: b.y - 8 }});
+          }} else {{
+            pts.push({{ x: b.x, y: laneY }}, {{ x: b.x, y: b.y - nodeH / 2 - 4 }});
+          }}
+          d = roundedOrthPath(pts, 14);
+          lx = (a.x + b.x) / 2;
+          ly = laneY;
+        }} else {{
+          // 通常の隣接列順方向エッジ
+          const x1 = a.x + nodeW / 2;
+          const y1 = a.y;
+          const x2 = b.x - nodeW / 2 - 4;
+          const y2 = b.y;
+          const mx = (x1 + x2) / 2;
+          d = `M ${{x1}} ${{y1}} C ${{mx}} ${{y1}}, ${{mx}} ${{y2}}, ${{x2}} ${{y2}}`;
+          lx = mx;
+          ly = (y1 + y2) / 2;
+        }}
+
+        edgeLayer.appendChild(svgEl('path', {{
+          d,
           fill: 'none',
-          stroke: hi ? 'var(--accent)' : 'var(--border)',
+          stroke: hi ? 'var(--accent)' : 'var(--muted)',
           'stroke-width': hi ? 2.4 : 1.5,
-          opacity: hi ? 1 : 0.6,
+          opacity: hi ? 1 : 0.65,
           'marker-end': hi ? 'url(#arrow-hi)' : 'url(#arrow)',
         }}));
+
         if (e.label) {{
-          svg.appendChild(svgEl('text', {{
-            x: mx, y: (y1 + y2) / 2 - 6, 'text-anchor': 'middle',
-            fill: hi ? 'var(--accent)' : 'var(--muted)', 'font-size': 11, text: e.label,
+          const fontSize = 11;
+          const textW = Math.ceil(estimateTextW(e.label, fontSize));
+          const pillW = textW + 12;
+          const pillH = 20;
+          // 既存ラベルと重なる場合は上下にずらして衝突を回避する。
+          let finalY = ly;
+          for (let attempt = 0; attempt < 6; attempt++) {{
+            const overlap = placedLabels.some((r) =>
+              Math.abs(lx - r.x) < (pillW + r.w) / 2 + 4 &&
+              Math.abs(finalY - r.y) < (pillH + r.h) / 2 + 3
+            );
+            if (!overlap) break;
+            const step = Math.ceil((attempt + 1) / 2) * (pillH + 4);
+            finalY = ly + (attempt % 2 === 0 ? -step : step);
+          }}
+          placedLabels.push({{ x: lx, y: finalY, w: pillW, h: pillH }});
+
+          const lg = svgEl('g');
+          lg.appendChild(svgEl('rect', {{
+            x: lx - pillW / 2, y: finalY - pillH / 2, width: pillW, height: pillH, rx: 5,
+            fill: 'var(--surface)',
+            stroke: hi ? 'var(--accent)' : 'var(--border)',
+            'stroke-width': hi ? 1.2 : 0.9,
+            opacity: 0.95,
           }}));
+          lg.appendChild(svgEl('text', {{
+            x: lx, y: finalY + 4, 'text-anchor': 'middle',
+            fill: hi ? 'var(--accent)' : 'var(--text)',
+            'font-size': fontSize,
+            'font-weight': hi ? '600' : '400',
+            text: e.label,
+          }}));
+          labelLayer.appendChild(lg);
         }}
       }});
 
-      // ノード描画
+      // ノード描画（表示幅ベースで最大2行折り返し）
       nodes.forEach((n) => {{
         const p = pos.get(n.id);
         const isSel = n.id === selectedId;
@@ -1555,12 +1795,23 @@ input[type="range"] {{
           stroke: isSel ? 'var(--accent)' : 'var(--border)',
           'stroke-width': isSel ? 2.2 : 1.3,
         }}));
-        g.appendChild(svgEl('text', {{
-          x: p.x, y: p.y + 4, 'text-anchor': 'middle',
-          fill: 'var(--text)', 'font-size': 12.5, 'font-weight': isSel ? '700' : '500',
-          text: n.label.length > 16 ? n.label.slice(0, 15) + '…' : n.label,
-        }}));
-        svg.appendChild(g);
+        const lines = wrapLabel(n.label, nodeW - 20, 12.5);
+        if (lines.length === 1) {{
+          g.appendChild(svgEl('text', {{
+            x: p.x, y: p.y + 4, 'text-anchor': 'middle',
+            fill: 'var(--text)', 'font-size': 12.5, 'font-weight': isSel ? '700' : '500',
+            text: lines[0],
+          }}));
+        }} else {{
+          const t = svgEl('text', {{
+            x: p.x, y: p.y - 4, 'text-anchor': 'middle',
+            fill: 'var(--text)', 'font-size': 12, 'font-weight': isSel ? '700' : '500',
+          }});
+          t.appendChild(svgEl('tspan', {{ x: p.x, dy: 0, text: lines[0] }}));
+          t.appendChild(svgEl('tspan', {{ x: p.x, dy: 16, text: lines[1] }}));
+          g.appendChild(t);
+        }}
+        nodeLayer.appendChild(g);
       }});
 
       plotWrap.innerHTML = '';
