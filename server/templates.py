@@ -583,7 +583,7 @@ body {{
   background: transparent;
   color: var(--text);
   font-family: Inter, system-ui, -apple-system, "Noto Sans JP", sans-serif;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.55;
 }}
 .card {{
@@ -603,13 +603,13 @@ body {{
 }}
 .title {{
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 650;
   line-height: 1.35;
 }}
 .subtitle {{
   margin: 2px 0 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }}
 .takeaway {{
@@ -617,7 +617,7 @@ body {{
   padding: 8px 12px;
   border-radius: 10px;
   background: var(--accent-soft);
-  font-size: 13px;
+  font-size: 14px;
 }}
 .head-actions {{
   display: flex;
@@ -631,7 +631,7 @@ button.btn {{
   color: var(--text);
   border-radius: 7px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
   min-height: 30px;
 }}
@@ -674,7 +674,7 @@ svg.plot {{
   justify-content: space-between;
   align-items: baseline;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   margin-bottom: 4px;
 }}
 .slider-val {{
@@ -701,7 +701,7 @@ input[type="range"] {{
   background: var(--surface-2);
   border-radius: 999px;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
   color: var(--text);
 }}
@@ -720,7 +720,7 @@ input[type="range"] {{
   border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   display: flex;
   flex-wrap: wrap;
@@ -739,11 +739,11 @@ input[type="range"] {{
 }}
 .detail-box h3 {{
   margin: 0 0 4px;
-  font-size: 14.5px;
+  font-size: 15.5px;
 }}
 .detail-box p {{
   margin: 4px 0 0;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted);
 }}
 .rank-list {{
@@ -778,7 +778,7 @@ input[type="range"] {{
 }}
 .rank-note {{
   margin-top: 6px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--muted);
 }}
 .chips {{
@@ -788,7 +788,7 @@ input[type="range"] {{
   margin-top: 6px;
 }}
 .chip {{
-  font-size: 11px;
+  font-size: 12.5px;
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--surface);
@@ -867,6 +867,34 @@ input[type="range"] {{
     const abs = Math.abs(n);
     if (abs !== 0 && (abs >= 1e5 || abs < 1e-3)) return n.toExponential(2);
     return Number(n.toFixed(3)).toString();
+  }}
+
+  // 図中文字の最小サイズ（画面に実際に出る px）。SVG は viewBox ごと縮小されるため、
+  // 指定 px のままでは小さく潰れる。グラフは描画幅を枠の実幅に合わせて縮小率 1 を保ち、
+  // 横長のフロー図は縮小率の下限を設けて、足りない分は横スクロールに逃がす。
+  const MIN_FONT_PX = 12;
+  function plotWidth() {{
+    return Math.round(Math.min(960, Math.max(360, app.clientWidth || 720)));
+  }}
+  function plotHeight(W) {{
+    return Math.round(Math.min(360, Math.max(260, W * 0.45)));
+  }}
+  // smallestFont（viewBox 座標での最小文字サイズ）が実表示で MIN_FONT_PX を下回らない最小幅を指定する。
+  function lockMinScale(svg, W, smallestFont) {{
+    svg.style.minWidth = Math.ceil((W * MIN_FONT_PX) / smallestFont) + 'px';
+  }}
+  // 枠の幅が変わった時だけ描き直す（グラフの描画幅を実幅へ追従させるため）。
+  function redrawOnResize(draw) {{
+    let lastW = app.clientWidth;
+    let timer = 0;
+    window.addEventListener('resize', () => {{
+      clearTimeout(timer);
+      timer = setTimeout(() => {{
+        if (Math.abs(app.clientWidth - lastW) < 8) return;
+        lastW = app.clientWidth;
+        draw();
+      }}, 120);
+    }});
   }}
 
   // =========================================================================
@@ -1092,7 +1120,7 @@ input[type="range"] {{
     if (SPEC.params.length > 0) app.appendChild(controls);
 
     function draw() {{
-      const W = 720, H = 320;
+      const W = plotWidth(), H = plotHeight(W);
       const pad = {{ l: 56, r: 20, t: 18, b: 40 }};
       const pw = W - pad.l - pad.r;
       const ph = H - pad.t - pad.b;
@@ -1140,7 +1168,7 @@ input[type="range"] {{
         const yVal = yMax - ((yMax - yMin) * i) / 5;
         svg.appendChild(svgEl('line', {{ x1: pad.l, y1: gy, x2: W - pad.r, y2: gy, stroke: 'var(--grid)' }}));
         svg.appendChild(svgEl('text', {{
-          x: pad.l - 8, y: gy + 4, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': 11, text: fmtNum(yVal),
+          x: pad.l - 8, y: gy + 4, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': 12, text: fmtNum(yVal),
         }}));
       }}
       for (let i = 0; i <= 5; i++) {{
@@ -1148,7 +1176,7 @@ input[type="range"] {{
         const xVal = xMin + ((xMax - xMin) * i) / 5;
         svg.appendChild(svgEl('line', {{ x1: gx, y1: pad.t, x2: gx, y2: H - pad.b, stroke: 'var(--grid)' }}));
         svg.appendChild(svgEl('text', {{
-          x: gx, y: H - pad.b + 16, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 11, text: fmtNum(xVal),
+          x: gx, y: H - pad.b + 16, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 12, text: fmtNum(xVal),
         }}));
       }}
 
@@ -1162,10 +1190,10 @@ input[type="range"] {{
 
       // 軸ラベル
       svg.appendChild(svgEl('text', {{
-        x: pad.l + pw / 2, y: H - 6, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 12, text: SPEC.xLabel,
+        x: pad.l + pw / 2, y: H - 6, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 13, text: SPEC.xLabel,
       }}));
       svg.appendChild(svgEl('text', {{
-        x: 14, y: pad.t + ph / 2, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 12,
+        x: 14, y: pad.t + ph / 2, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 13,
         transform: `rotate(-90 14 ${{pad.t + ph / 2}})`, text: SPEC.yLabel,
       }}));
 
@@ -1241,6 +1269,7 @@ input[type="range"] {{
     }}
 
     draw();
+    redrawOnResize(draw);
   }}
 
   // =========================================================================
@@ -1288,7 +1317,7 @@ input[type="range"] {{
     app.append(legend, plotWrap, readout);
 
     function draw() {{
-      const W = 720, H = 320;
+      const W = plotWidth(), H = plotHeight(W);
       const pad = {{ l: 56, r: 20, t: 18, b: 46 }};
       const pw = W - pad.l - pad.r;
       const ph = H - pad.t - pad.b;
@@ -1315,10 +1344,10 @@ input[type="range"] {{
         for (let i = 0; i <= 4; i++) {{
           const gy = pad.t + (ph * i) / 4;
           svg.appendChild(svgEl('line', {{ x1: pad.l, y1: gy, x2: W - pad.r, y2: gy, stroke: 'var(--grid)' }}));
-          svg.appendChild(svgEl('text', {{ x: pad.l - 8, y: gy + 4, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': 11, text: fmtNum(yMax - ((yMax - yMin) * i) / 4) }}));
+          svg.appendChild(svgEl('text', {{ x: pad.l - 8, y: gy + 4, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': 12, text: fmtNum(yMax - ((yMax - yMin) * i) / 4) }}));
           const gx = pad.l + (pw * i) / 4;
           svg.appendChild(svgEl('line', {{ x1: gx, y1: pad.t, x2: gx, y2: H - pad.b, stroke: 'var(--grid)' }}));
-          svg.appendChild(svgEl('text', {{ x: gx, y: H - pad.b + 16, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 11, text: fmtNum(xMin + ((xMax - xMin) * i) / 4) }}));
+          svg.appendChild(svgEl('text', {{ x: gx, y: H - pad.b + 16, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 12, text: fmtNum(xMin + ((xMax - xMin) * i) / 4) }}));
         }}
 
         allPts.forEach((p, idx) => {{
@@ -1382,7 +1411,7 @@ input[type="range"] {{
         const val = yMax - ((yMax - yMin) * i) / 4;
         svg.appendChild(svgEl('line', {{ x1: pad.l, y1: gy, x2: W - pad.r, y2: gy, stroke: 'var(--grid)' }}));
         svg.appendChild(svgEl('text', {{
-          x: pad.l - 8, y: gy + 4, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': 11,
+          x: pad.l - 8, y: gy + 4, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': 13,
           text: normalized ? `${{Math.round(val)}}%` : fmtNum(val),
         }}));
       }}
@@ -1395,7 +1424,7 @@ input[type="range"] {{
           : pad.l + (count > 1 ? (pw * i) / (count - 1) : pw / 2);
         if (i % labelStep === 0 || i === count - 1) {{
           svg.appendChild(svgEl('text', {{
-            x: cx, y: H - pad.b + 16, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 11,
+            x: cx, y: H - pad.b + 16, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': 13,
             text: lbl.length > 10 ? lbl.slice(0, 9) + '…' : lbl,
           }}));
         }}
@@ -1468,6 +1497,7 @@ input[type="range"] {{
     }}
 
     draw();
+    redrawOnResize(draw);
   }}
 
   // =========================================================================
@@ -1573,8 +1603,8 @@ input[type="range"] {{
 
     function draw() {{
       // エッジラベル幅に応じて列間ギャップを動的確保し、ノード矩形とラベルの重なりを防ぐ。
-      const nodeW = 164, nodeH = 54, rowGap = 58;
-      const maxEdgeLabelW = edges.reduce((m, e) => Math.max(m, estimateTextW(e.label || '', 11)), 0);
+      const nodeW = 176, nodeH = 58, rowGap = 58;
+      const maxEdgeLabelW = edges.reduce((m, e) => Math.max(m, estimateTextW(e.label || '', 12)), 0);
       const colGap = Math.max(96, Math.min(168, Math.ceil(maxEdgeLabelW) + 34));
       const colW = nodeW + colGap;
       const rowH = nodeH + rowGap;
@@ -1798,7 +1828,7 @@ input[type="range"] {{
         }}));
 
         if (e.label) {{
-          const fontSize = 11;
+          const fontSize = 12;
           const textW = Math.ceil(estimateTextW(e.label, fontSize));
           const pillW = textW + 12;
           const pillH = 20;
@@ -1850,26 +1880,28 @@ input[type="range"] {{
           stroke: isSel ? 'var(--accent)' : 'var(--border)',
           'stroke-width': isSel ? 2.2 : 1.3,
         }}));
-        const lines = wrapLabel(n.label, nodeW - 20, 12.5);
+        const lines = wrapLabel(n.label, nodeW - 20, 14);
         if (lines.length === 1) {{
           g.appendChild(svgEl('text', {{
             x: p.x, y: p.y + 4, 'text-anchor': 'middle',
-            fill: 'var(--text)', 'font-size': 12.5, 'font-weight': isSel ? '700' : '500',
+            fill: 'var(--text)', 'font-size': 14, 'font-weight': isSel ? '700' : '500',
             text: lines[0],
           }}));
         }} else {{
           const t = svgEl('text', {{
             x: p.x, y: p.y - 4, 'text-anchor': 'middle',
-            fill: 'var(--text)', 'font-size': 12, 'font-weight': isSel ? '700' : '500',
+            fill: 'var(--text)', 'font-size': 13.5, 'font-weight': isSel ? '700' : '500',
           }});
           t.appendChild(svgEl('tspan', {{ x: p.x, dy: 0, text: lines[0] }}));
-          t.appendChild(svgEl('tspan', {{ x: p.x, dy: 16, text: lines[1] }}));
+          t.appendChild(svgEl('tspan', {{ x: p.x, dy: 17, text: lines[1] }}));
           g.appendChild(t);
         }}
         nodeLayer.appendChild(g);
       }});
 
       plotWrap.innerHTML = '';
+      // フロー図は横に長くなりやすい。最小文字（エッジラベル 12px）が実表示で潰れないよう縮小を止め、横スクロールに任せる。
+      lockMinScale(svg, W, 12);
       plotWrap.appendChild(svg);
 
       const sel = nodes.find((n) => n.id === selectedId);

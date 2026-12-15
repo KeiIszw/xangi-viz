@@ -236,12 +236,12 @@ EXTRA_CSS = """
 .calc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .stat { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface-2); }
 .stat.primary { background: var(--accent-soft); border-color: var(--accent); }
-.stat-label { font-size: 12px; color: var(--muted); }
+.stat-label { font-size: 12.5px; color: var(--muted); }
 .stat-value { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .stat.primary .stat-value { color: var(--accent); font-size: 26px; }
-.stat-unit { font-size: 12px; color: var(--muted); margin-left: 3px; font-weight: 400; }
+.stat-unit { font-size: 12.5px; color: var(--muted); margin-left: 3px; font-weight: 400; }
 .num-input { width: 92px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; text-align: right; }
+  background: var(--surface); color: var(--text); font: inherit; font-size: 13px; text-align: right; }
 .tl-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .tl-year { display: grid; grid-template-columns: 56px 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--grid); }
 .tl-year:first-child { border-top: none; }
@@ -252,22 +252,22 @@ EXTRA_CSS = """
   font: inherit; cursor: pointer; }
 .tl-event:hover, .tl-event[aria-expanded="true"] { border-color: var(--accent); }
 .tl-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; }
-.tl-date { font-size: 11.5px; color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
-.tl-detail { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+.tl-date { font-size: 12.5px; color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
+.tl-detail { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 .step-progress { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
 .step-dot { min-width: 26px; height: 26px; border-radius: 13px; border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+  color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
 .step-dot.done { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
 .step-dot.current { background: var(--accent); color: var(--surface); border-color: var(--accent); font-weight: 650; }
 .step-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; min-height: 120px; }
-.step-card h2 { margin: 0 0 6px; font-size: 15px; }
+.step-card h2 { margin: 0 0 6px; font-size: 16px; }
 .step-card p { margin: 0 0 8px; }
 .step-formula { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2);
   border-radius: 8px; padding: 8px 10px; margin: 6px 0; overflow-x: auto; }
-.step-note { font-size: 12.5px; color: var(--muted); border-left: 3px solid var(--accent); padding-left: 8px; }
+.step-note { font-size: 13px; color: var(--muted); border-left: 3px solid var(--accent); padding-left: 8px; }
 .step-nav { display: flex; justify-content: space-between; margin-top: 12px; }
 .quiz-q { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
-.quiz-q h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.quiz-q h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .quiz-choices { display: flex; flex-direction: column; gap: 6px; }
 .quiz-choice { text-align: left; padding: 7px 10px; border: 1px solid var(--border); border-radius: 9px;
   background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
@@ -275,7 +275,7 @@ EXTRA_CSS = """
 .quiz-choice.correct { border-color: var(--c2); background: color-mix(in srgb, var(--c2) 14%, transparent); }
 .quiz-choice.wrong { border-color: var(--c4); background: color-mix(in srgb, var(--c4) 14%, transparent); }
 .quiz-choice:disabled { cursor: default; }
-.quiz-expl { margin: 8px 0 0; font-size: 12.5px; color: var(--muted); }
+.quiz-expl { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 .quiz-score { font-weight: 650; }
 """
 

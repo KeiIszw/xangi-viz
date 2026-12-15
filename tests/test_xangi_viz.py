@@ -151,6 +151,21 @@ class TestExtraTemplates(unittest.TestCase):
         self.assertTrue(assess_value(timeline))
 
 
+class TestMinimumFontSize(unittest.TestCase):
+    """図中の文字が最小サイズ（12px）を下回らないことを全テンプレートで確認する。"""
+
+    def test_no_font_below_minimum(self) -> None:
+        import re
+
+        for kind, entry in TEMPLATE_CATALOG.items():
+            page = render_widget_html(validate_spec(entry["example"]))
+            css_sizes = [float(v) for v in re.findall(r"font-size: ?([0-9.]+)px", page)]
+            svg_sizes = [float(v) for v in re.findall(r"'font-size': ([0-9.]+)", page)]
+            self.assertTrue(css_sizes and min(css_sizes) >= 12, kind)
+            self.assertTrue(all(v >= 12 for v in svg_sizes), kind)
+        self.assertIn("const MIN_FONT_PX = 12;", page)
+
+
 class TestHttpRuntime(unittest.TestCase):
     """認証・モード切替・ウィジェット生成・UI 配信の HTTP 統合テスト。"""
 
