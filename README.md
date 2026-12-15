@@ -28,7 +28,8 @@
 
 ## 共通の機能
 
-- **フォローアップ**: `followups` で「この条件で聞く」ボタンを付けられる。押した時点の値を `{state}` / `{入力名}` に差し込み、Web Chat では入力欄に入れる（自動送信しない。xangi 本体の `local/patches` に受け口あり）。単独表示ではクリップボードへコピーする。
+- **フォローアップ**: `followups` で「この条件で聞く」ボタンを付けられる。押した時点の値を `{state}` / `{入力名}` に差し込み、Web Chat では親画面へ `{type: "xangi-viz.followup", schemaVersion: 1, text}` を postMessage し、受け口を持つ xangi 本体なら入力欄に入れる（自動送信しない）。受け口が無い本体では何も起きない。単独表示ではクリップボードへコピーする。
+- **テーマ追従**: 親画面から `{type: "xangi.appearance", schemaVersion: 1, colorScheme, background}` を受け取ると、その配色と背景色で描画する。届かない場合は OS の `prefers-color-scheme` に従う。
 - **値の根拠バッジ**: `basis`（sourced / calculated / user / illustrative）で、出典の値・計算値・入力値・仮の値を見分けられるようにする。
 - 設計の一部は [Open Intelligent UI](https://github.com/CopilotKit/OpenIntelligentUI)（MIT）のプレイブックを参考にした。
 

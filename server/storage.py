@@ -126,7 +126,7 @@ class VizStorage:
     def set_mode(self, scope: str | None, enabled: bool, label: str | None = None) -> dict[str, Any]:
         """指定スコープの ON/OFF 状態を更新する。
 
-        label は画面表示用の名前（例: "Discord #chat1"）。チャンネル ID だけでは
+        label は画面表示用の名前（例: "Discord #general"）。チャンネル ID だけでは
         どの会話か分からないため、ON/OFF を切り替える AI が分かる範囲で渡す。
         None の場合は既存の名前を保つ。
         """

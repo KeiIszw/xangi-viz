@@ -35,7 +35,7 @@ _TYPE_LABELS = {
 def describe_scope(scope: str, label: str) -> tuple[str, str]:
     """スコープ ID から、画面に出す (名前, 種類) を返す。
 
-    ON/OFF を切り替えた AI が label（例: "Discord #chat1"）を渡していればそれを使う。
+    ON/OFF を切り替えた AI が label（例: "Discord #general"）を渡していればそれを使う。
     無い場合は ID の形から種類だけ推定し、数字の羅列をそのまま主表示にしない。
     """
     if scope == "global":
