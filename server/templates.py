@@ -23,6 +23,19 @@ class TemplateValidationError(Exception):
     """テンプレート仕様（JSON DSL）の検証エラー。"""
 
 
+class LowValueError(TemplateValidationError):
+    """図にする価値が低い仕様（テキストや表で足りる）を自動生成から外すためのエラー。
+
+    ChatGPT の Intelligent UI と同じく「図が答えを実質的に良くする時だけ出す」方針を、
+    スキル文面だけでなくサーバー側でも機械的に担保する。ユーザーが明示的に図を求めた時は
+    呼び出し側が force=true を付けてこの判定を飛ばす。
+    """
+
+    def __init__(self, reasons: list[str]) -> None:
+        super().__init__("図にする価値が低いため生成しませんでした: " + " / ".join(reasons))
+        self.reasons = reasons
+
+
 # オンデマンド取得用スキーマ定義。
 # 毎ターンのシステムプロンプトへ全スキーマを載せるとトークンを浪費するため、
 # API（GET /api/templates/:type/schema）で必要な種類だけ引けるように分離している。
@@ -34,6 +47,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "example": {
             "type": "function_slider",
             "title": "減衰振動とダンピング係数",
+            "takeaway": "ζ を 1 に近づけると振動せず最速で収束する（臨界減衰）",
             "subtitle": "減衰比 ζ と角周波数 ω を動かして収束の違いを確認",
             "xLabel": "時間 t",
             "yLabel": "変位 y(t)",
@@ -62,6 +76,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
             "type": "chart_interactive",
             "chartKind": "line",
             "title": "学習エポックごとの精度推移",
+            "takeaway": "検証精度は途中で頭打ちになり、以降は過学習の兆候が出る",
             "xLabel": "Epoch",
             "yLabel": "Score (%)",
             "labels": ["1", "2", "4", "8", "16"],
@@ -78,6 +93,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "example": {
             "type": "flow_explorer",
             "title": "xangi-viz の処理フロー",
+            "takeaway": "同じ JSON から Web Chat と Discord の両方へ出し分ける",
             "nodes": [
                 {"id": "llm", "label": "LLM", "layer": 0, "summary": "軽量な宣言的 JSON を生成"},
                 {"id": "api", "label": "xangi-viz API", "layer": 1, "summary": "JSON 検証と単一 HTML 描画"},
@@ -98,6 +114,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "example": {
             "type": "comparison_matrix",
             "title": "可視化方式のトレードオフ比較",
+            "takeaway": "コスト重視ならテンプレート方式、自由度重視ならフル生成が勝つ",
             "criteria": [
                 {"key": "token", "label": "トークン効率", "weight": 5},
                 {"key": "flex", "label": "表現の自由度", "weight": 3},
@@ -172,15 +189,58 @@ def validate_spec(raw_spec: Any) -> dict[str, Any]:
     subtitle = _require_str(raw_spec, "subtitle", default="")
     summary = _require_str(raw_spec, "summary", default=subtitle or title)
 
-    if widget_type == "function_slider":
-        return _validate_function_slider(raw_spec, title, subtitle, summary)
-    if widget_type == "chart_interactive":
-        return _validate_chart_interactive(raw_spec, title, subtitle, summary)
-    if widget_type == "flow_explorer":
-        return _validate_flow_explorer(raw_spec, title, subtitle, summary)
-    if widget_type == "comparison_matrix":
-        return _validate_comparison_matrix(raw_spec, title, subtitle, summary)
-    raise TemplateValidationError(f"未対応の type '{widget_type}' です")
+    # takeaway: 「触ると何がわかるか」を 1 文で。図の冒頭に要点として出し、価値判定にも使う。
+    takeaway = _require_str(raw_spec, "takeaway", default="")[:160]
+
+    validators = {
+        "function_slider": _validate_function_slider,
+        "chart_interactive": _validate_chart_interactive,
+        "flow_explorer": _validate_flow_explorer,
+        "comparison_matrix": _validate_comparison_matrix,
+    }
+    spec = validators[widget_type](raw_spec, title, subtitle, summary)
+    spec["takeaway"] = takeaway
+    return spec
+
+
+def assess_value(spec: dict[str, Any]) -> list[str]:
+    """検証済み spec が「図にする価値が低い」理由を返す（空なら生成してよい）。
+
+    閾値は「テキスト・箇条書き・Markdown 表で同じ理解が得られるか」を基準にしている。
+    操作できる変数がない数式、数点しかないデータ、3 ノード以下の一本道フロー、
+    選択肢や評価軸が少なすぎる比較は、図にしても読む手間が増えるだけなので弾く。
+    """
+    reasons: list[str] = []
+    if not spec.get("takeaway"):
+        reasons.append("takeaway（操作すると何がわかるか）が空")
+
+    kind = spec["type"]
+    if kind == "function_slider":
+        if not spec["params"]:
+            reasons.append("動かせるパラメータがない（静的な式は文章で足りる）")
+    elif kind == "chart_interactive":
+        if spec["chartKind"] == "scatter":
+            points = sum(len(s["points"]) for s in spec["series"])
+        else:
+            points = sum(sum(1 for v in s["values"] if v is not None) for s in spec["series"])
+        if points < 5:
+            reasons.append(f"データ点が {points} 個しかない（表か文章で足りる）")
+    elif kind == "flow_explorer":
+        nodes, edges = spec["nodes"], spec["edges"]
+        indegree: dict[str, int] = {}
+        outdegree: dict[str, int] = {}
+        for edge in edges:
+            outdegree[edge["from"]] = outdegree.get(edge["from"], 0) + 1
+            indegree[edge["to"]] = indegree.get(edge["to"], 0) + 1
+        branching = any(v > 1 for v in indegree.values()) or any(v > 1 for v in outdegree.values())
+        if len(nodes) < 4:
+            reasons.append(f"ノードが {len(nodes)} 個しかない（箇条書きで足りる）")
+        elif not branching and len(nodes) < 6:
+            reasons.append("分岐・合流・ループのない短い一本道（番号付きリストで足りる）")
+    elif kind == "comparison_matrix":
+        if len(spec["options"]) < 2 or len(spec["criteria"]) < 3:
+            reasons.append("選択肢 2 件以上かつ評価軸 3 つ以上でないと重み付けの意味が薄い（表で足りる）")
+    return reasons
 
 
 def _validate_function_slider(raw: dict[str, Any], title: str, subtitle: str, summary: str) -> dict[str, Any]:
@@ -458,6 +518,7 @@ def render_widget_html(spec: dict[str, Any]) -> str:
     """
     escaped_title = html.escape(spec.get("title", "xangi-viz"))
     escaped_subtitle = html.escape(spec.get("subtitle", ""))
+    escaped_takeaway = html.escape(spec.get("takeaway", ""))
     spec_json = _safe_json_for_script(spec)
 
     return f"""<!doctype html>
@@ -532,39 +593,46 @@ def render_widget_html(spec: dict[str, Any]) -> str:
 * {{ box-sizing: border-box; }}
 body {{
   margin: 0;
-  padding: 14px;
-  background: var(--bg);
+  /* チャット本文に溶け込むよう、外枠の余白と背景色を持たない（ChatGPT のインライン表示に寄せる） */
+  padding: 2px;
+  background: transparent;
   color: var(--text);
   font-family: Inter, system-ui, -apple-system, "Noto Sans JP", sans-serif;
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
 }}
 .card {{
-  max-width: 960px;
+  max-width: 880px;
   margin: 0 auto;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: var(--shadow);
-  padding: 16px;
+  border-radius: 16px;
+  padding: 16px 18px;
 }}
 .head {{
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }}
 .title {{
   margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1.3;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
 }}
 .subtitle {{
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   font-size: 12.5px;
   color: var(--muted);
+}}
+.takeaway {{
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  font-size: 13px;
 }}
 .head-actions {{
   display: flex;
@@ -743,8 +811,8 @@ input[type="range"] {{
   color: var(--muted);
 }}
 @media (max-width: 560px) {{
-  body {{ padding: 8px; }}
-  .card {{ padding: 12px; }}
+  body {{ padding: 0; }}
+  .card {{ padding: 12px; border-radius: 12px; }}
   .head {{ flex-direction: column; }}
 }}
 </style>
@@ -758,6 +826,7 @@ input[type="range"] {{
     </div>
     <div class="head-actions" id="head-actions"></div>
   </div>
+  {f'<p class="takeaway">{escaped_takeaway}</p>' if escaped_takeaway else ''}
   <div id="app"></div>
 </div>
 <script>

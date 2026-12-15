@@ -42,7 +42,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from storage import VizStorage, VizStorageError  # noqa: E402
 from templates import (  # noqa: E402
+    LowValueError,
     TemplateValidationError,
+    assess_value,
     get_template_schema,
     list_template_summaries,
     render_widget_html,
@@ -159,6 +161,11 @@ def handle_api_request(
                 # spec フィールドで包まれていても、ルート直下に仕様が置かれていても受け付ける。
                 raw_spec = body.get("spec") if isinstance(body.get("spec"), dict) else body
                 spec = validate_spec(raw_spec)
+                # force=true はユーザーが明示的に図を求めた時だけ。自動生成では価値判定を通す。
+                if not bool(body.get("force", False)):
+                    reasons = assess_value(spec)
+                    if reasons:
+                        raise LowValueError(reasons)
                 html_content = render_widget_html(spec)
                 scope = body.get("scope") if isinstance(body.get("scope"), str) else None
                 pinned = bool(body.get("pinned", False))
@@ -216,6 +223,14 @@ def handle_api_request(
                 return json_resp(200, {"id": widget_id, "pinned": updated["pinned"]})
 
         return json_resp(404, {"error": f"Not found: {method} {path}"})
+    except LowValueError as err:
+        # 422 + code で「入力は正しいが図にしない」ことを AI 側に区別させ、テキスト回答へ切り替えさせる。
+        return json_resp(422, {
+            "error": str(err),
+            "code": "low_value",
+            "reasons": err.reasons,
+            "hint": "図は出さず、文章・箇条書き・Markdown 表で答えてください。ユーザーが明示的に図を求めた場合だけ force=true で再送できます。",
+        })
     except TemplateValidationError as err:
         return json_resp(400, {"error": str(err)})
     except VizStorageError as err:

@@ -8,6 +8,7 @@
 - **Web Chat / Discord 両対応**:
   - **Web Chat**: 生成した単一 HTML を `MEDIA:/abs/path/...` で返し、本体の `HtmlArtifact` によりチャット内にインライン表示します。
   - **Discord 等**: 同じ図を `/api/extensions/xangi-viz/ui/v/<id>` として配信し、ワンタップで開ける閲覧 URL を返します。
+- **必要な時だけ図にする**: ChatGPT の Intelligent UI と同様に「図が答えを実質的に良くする時だけ」出す。サーバー側で価値判定（動かせる変数がない式、データ点 5 未満、3 ノード以下の一本道、選択肢 2 件未満または評価軸 3 未満の比較、`takeaway` 未記入）を行い、該当すれば `422 low_value` を返す。明示依頼時は `force: true` で生成できる。
 - **ON / OFF 切替**: 同梱スキル `xs-viz`（`/xs-viz on|off|status`）でチャンネル・セッション単位の有効/無効を切り替えられます。
 - **依存ゼロ・外部通信ゼロ**: Python 3 標準ライブラリのみで動作し、生成 HTML も外部 CDN に依存しません。
 

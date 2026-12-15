@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
 
 from runtime import create_server  # noqa: E402
-from templates import TemplateValidationError, render_widget_html, validate_spec  # noqa: E402
+from templates import TemplateValidationError, assess_value, render_widget_html, validate_spec  # noqa: E402
 
 
 class TestTemplates(unittest.TestCase):
@@ -103,6 +103,34 @@ class TestTemplates(unittest.TestCase):
         self.assertNotIn("</script><script>alert(1)</script>", html_out)
 
 
+class TestValueGate(unittest.TestCase):
+    """図にする価値の判定（Intelligent UI 風の「必要な時だけ図」）を確認する。"""
+
+    def test_static_formula_and_missing_takeaway_are_low_value(self) -> None:
+        spec = validate_spec({"type": "function_slider", "expr": "2 * x"})
+        reasons = assess_value(spec)
+        self.assertTrue(any("takeaway" in r for r in reasons))
+        self.assertTrue(any("パラメータ" in r for r in reasons))
+
+    def test_few_points_and_small_comparison_are_low_value(self) -> None:
+        chart = validate_spec({"type": "chart_interactive", "takeaway": "t", "chartKind": "bar",
+                               "labels": ["a", "b"], "series": [{"name": "s", "values": [1, 2]}]})
+        self.assertTrue(assess_value(chart))
+        matrix = validate_spec({"type": "comparison_matrix", "takeaway": "t",
+                                "criteria": [{"key": "c1", "label": "速さ"}, {"key": "c2", "label": "価格"}],
+                                "options": [{"name": "A", "scores": {"c1": 3, "c2": 4}},
+                                            {"name": "B", "scores": {"c1": 4, "c2": 2}}]})
+        self.assertTrue(assess_value(matrix))
+
+    def test_branching_flow_with_takeaway_passes(self) -> None:
+        spec = validate_spec({"type": "flow_explorer", "takeaway": "誤差が制御器へ戻る",
+                              "nodes": [{"id": i} for i in "abcd"],
+                              "edges": [{"from": "a", "to": "b"}, {"from": "b", "to": "c"},
+                                        {"from": "c", "to": "d"}, {"from": "d", "to": "b"}]})
+        self.assertEqual(assess_value(spec), [])
+        self.assertIn("誤差が制御器へ戻る", render_widget_html(spec))
+
+
 class TestHttpRuntime(unittest.TestCase):
     """認証・モード切替・ウィジェット生成・UI 配信の HTTP 統合テスト。"""
 
@@ -172,6 +200,7 @@ class TestHttpRuntime(unittest.TestCase):
                 "spec": {
                     "type": "function_slider",
                     "title": "減衰振動",
+                    "takeaway": "減衰比を上げるほど振動が早く収まる",
                     "params": [{"key": "zeta", "label": "減衰比", "min": 0, "max": 2, "step": 0.1, "default": 0.2}],
                     "expr": "exp(-zeta * x) * cos(3 * x)",
                 },
@@ -183,6 +212,15 @@ class TestHttpRuntime(unittest.TestCase):
         self.assertTrue(Path(created["htmlPath"]).exists())
         self.assertEqual(created["viewUrl"], f"https://xangi.example.ts.net/api/extensions/xangi-viz/service/ui/v/{wid}")
         self.assertEqual(created["mediaDirective"], f"MEDIA:{created['htmlPath']}")
+
+        # 価値の低い仕様は 422 low_value で弾き、force=true なら生成する
+        low_spec = {"type": "flow_explorer", "title": "3 段", "nodes": [{"id": "a"}, {"id": "b"}, {"id": "c"}],
+                    "edges": [{"from": "a", "to": "b"}, {"from": "b", "to": "c"}]}
+        status, _, body = self._req("POST", "/api/widgets", {"scope": "ch-1", "spec": low_spec})
+        self.assertEqual(status, 422)
+        self.assertEqual(json.loads(body)["code"], "low_value")
+        status, _, body = self._req("POST", "/api/widgets", {"scope": "ch-1", "spec": low_spec, "force": True})
+        self.assertEqual(status, 201)
 
         # /ui と /ui/v/<id> の表示
         status, ctype, html_body = self._req("GET", "/ui")

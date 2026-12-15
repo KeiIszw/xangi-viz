@@ -1,48 +1,56 @@
 ---
 name: xs-viz
-description: xangi-viz 拡張を使って、会話の理解を助けるインタラクティブな図（数式スライダー・チャート・フロー図・重み比較）を低トークン生成し、ON/OFF を切り替える。「/xs-viz on」「/xs-viz off」「/xs-viz status」「インタラクティブな図にして」「スライダーで触れる図を作って」で使用。長期保存の本格レポートには xs-xangi-report を使う。
+description: xangi-viz 拡張で、触って理解できるインタラクティブな図（数式スライダー・チャート・分岐のあるフロー図・重み付き比較）を生成し、ON/OFF を切り替える。「/xs-viz on|off|status」「図にして」「スライダーで触れる図を作って」で使用。ON のチャンネルでも、パラメータを動かす・多点データを見比べる等で文章より理解が明確に進む時だけ使い、定義・手順・少数の比較は文章や表で答える。長期保存のレポートは xs-xangi-report。
 arg-choices: [on, off, status]
 ---
 
 # xangi-viz 操作スキル
 
-会話の中で文字だけでは掴みにくい関係・パラメータ変化・フロー・比較を、軽量な JSON 仕様からインタラクティブ HTML として生成する。**LLM が HTML/CSS/JS を直接書かず、拡張 API へ宣言的 JSON のみを渡すことでトークン消費を抑える。**
+ChatGPT の Intelligent UI と同じく、**答えの形は内容で決める。図は「答えを実質的に良くする時」だけ出し、出す時も目的に合う一番小さい形にする。** LLM は HTML を書かず、宣言的 JSON を拡張 API に渡すだけにしてトークンを抑える。
 
-## 1. コマンド呼び出し（ON / OFF / 状態確認 / 単発生成）
+## 1. コマンド（ON / OFF / 状態 / 明示生成）
 
-拡張呼び出しには対象インスタンスが指定する絶対 CLI（例: `<xangi-cli> tool extension_request --id xangi-viz --capability xangi-viz.manage`）を使う。`scope` は現在のチャンネル ID またはセッション ID（不明な場合は `global`）を指定する。
+拡張呼び出しは対象インスタンスの絶対 CLI（例: `<xangi-cli> tool extension_request --id xangi-viz --capability xangi-viz.manage`）を使う。`scope` は現在のチャンネル ID またはセッション ID（不明なら `global`）。
 
-- **`/xs-viz on`**:
-  `PUT /api/mode` に `{"scope": "<scope>", "enabled": true}` を送り、ON になった旨を短く報告する。
-- **`/xs-viz off`**:
-  `PUT /api/mode` に `{"scope": "<scope>", "enabled": false}` を送り、OFF になった旨を短く報告する。
-- **`/xs-viz status`**:
-  `GET /api/mode?scope=<scope>` と `GET /api/widgets?limit=5` を呼び、現在の ON/OFF 状態と直近の図（タイトル＋URL）を報告する。
-- **`/xs-viz <指示>`**（または通常の図解依頼）:
-  モードが OFF のままでも単発で図を 1 枚生成する。
+- `/xs-viz on` / `/xs-viz off`: `PUT /api/mode` に `{"scope": "<scope>", "enabled": true|false}` を送り、結果を 1 行で報告する。
+- `/xs-viz status`: `GET /api/mode?scope=<scope>` と `GET /api/widgets?limit=5` で状態と直近の図を報告する。
+- `/xs-viz <指示>`、「図にして」「グラフで見せて」など**ユーザーが明示的に図を求めた時**: モードに関係なく 1 枚作る。この時だけ `force: true` を付けてよい。
 
-## 2. 図を生成する手順（低トークン）
+## 2. 図を出すかの判断（ON のチャンネルで自動的に出す場合）
 
-1. 用途に合うテンプレートを 4 種から選ぶ:
-   - `function_slider` : 数式・モデル＋スライダー（パラメータの効き方を確認）
-   - `chart_interactive` : 折れ線・棒・散布図（系列 ON/OFF・正規化・ホバー詳細）
-   - `flow_explorer` : 処理フロー・構成図（ノードクリック詳細・前後ハイライト）
-   - `comparison_matrix` : 評価軸の重みスライダー付き比較・トレードオフ
-2. 必要なら `GET /api/templates/<type>/schema` でその 1 種だけの例を取得する（全種を毎回読まない）。
-3. `POST /api/widgets` に `{"scope": "<scope>", "spec": { ... }}` を送る。
-4. 返却 JSON の `mediaDirective` と `viewUrl` をプラットフォームに合わせて返す:
-   - **Web Chat の場合**: 応答に `mediaDirective`（`MEDIA:/abs/path/viz-....html`）をそのまま含める（チャット内にインライン表示される）。HTML 本文はチャットに書かない。
-   - **Discord / Slack / Telegram の場合**: 簡潔な解説とともに `viewUrl` を提示する。`viewUrl` が `127.0.0.1` の場合は `web_status` で取得できるアクセス可能ホスト（Tailscale IP 等）へ差し替えて案内する。
+まず文章で答えを組み立て、次の順に「一番小さい形で足りるか」を確かめる。上で足りたら下へ進まない。
 
-## 3. 視認性・重なり防止の指針（特に `flow_explorer`）
+1. **文章だけ**: 定義・事実・理由・短い説明。例:「オームの法則とは」「〇〇の意味」。
+2. **箇条書き・番号付きリスト**: 手順、3〜5 段の一本道の流れ、要点の列挙。
+3. **Markdown 表**（Discord ではコードブロックの等幅表）: 2〜3 案の比較、少数の数値、仕様の一覧。
+4. **インタラクティブ図**: 次の**いずれか**を満たす時だけ。
+   - 変数を動かすと結果がどう変わるかが理解の中心（例: 減衰比と応答、金利と返済額、学習率と収束）。
+   - 5 点以上のデータで傾向・分布・系列の違いを見せたい。
+   - 分岐・合流・ループを含む 4 ノード以上の構造（制御系のフィードバック、状態遷移）。
+   - 3 案以上 × 3 軸以上の比較で、ユーザーの重み付けによって結論が変わる。
 
-- ノードの `label` は簡潔にする（目安: 全角 10〜14 文字以内）。詳しい説明は `summary` / `detail` に逃がす。
-- エッジの `label` も短くする（目安: 全角 8 文字以内）。長い補足はノード側の `summary` に書く。
-- フィードバック制御など逆向きエッジ（ループ）を含む図は、ノード数を 4〜10 個程度に絞り、メイン経路を左→右の `layer` に並べ、帰還要素は対応する列の下側に配置する（`xangi-viz` 側で下レーン迂回とラベル背景ピルを描画する）。
-- 概念の「動的な挙動・パラメータの効き方」を見せたい場合は、`flow_explorer` に詰め込まず `function_slider` を選ぶ。
+次の場合は出さない: 雑談、作業報告・設定変更、コードの説明、ユーザーが急いでいる短い質問、すでに同じ図を出した直後、図が文章の言い換えにしかならない場合。迷ったら出さない。1 回答あたり図は最大 1 枚。
 
-## 4. 注意事項
+## 3. 生成手順
 
-- 通常のテキスト回答で十分な場面では、ON であっても無理に図を出さない。
-- 認証トークンや秘密情報を JSON 仕様へ含めない。
-- 読み返して長期保存したい本格レポートは `xs-xangi-report` を使う。
+1. ON/OFF 判定が必要な時だけ `GET /api/mode?scope=<scope>` を呼ぶ（2 の基準を満たさない時は呼ばない）。
+2. テンプレートを 1 種選ぶ: `function_slider`（式＋パラメータ）/ `chart_interactive`（折れ線・棒・散布図）/ `flow_explorer`（分岐やループのある構造）/ `comparison_matrix`（重み付き比較）。迷う時だけ `GET /api/templates/<type>/schema` でその 1 種の例を読む。
+3. `POST /api/widgets` に `{"scope": "<scope>", "spec": {...}}` を送る。spec には必ず `takeaway`（触ると何がわかるかを 1 文、全角 40 字程度）を入れる。図の冒頭に要点として表示される。
+4. **`422`（`code: "low_value"`）が返ったら図は出さず**、文章・箇条書き・表で答える。`force` を付けて押し通さない（明示依頼時を除く）。
+5. 返答の構成（ChatGPT の inline 表示に寄せる）:
+   - 本文は図がなくても完結させる。図の説明を本文で繰り返さない。
+   - 図の直前に「何を動かすと何が見えるか」を 1 文だけ書く。
+   - Web Chat: `mediaDirective`（`MEDIA:/abs/path/viz-....html`）を本文の最後に置く。HTML 本文は書かない。
+   - Discord / Slack など: `viewUrl` を 1 行で示す。`127.0.0.1` の場合は `web_status` のアクセス可能ホスト（Tailscale IP 等）に差し替える。
+
+## 4. 見やすさ
+
+- `title` は短い名詞句、`subtitle` は省略可。説明は `takeaway` に集約する。
+- `flow_explorer`: ノード `label` は全角 10〜14 字、エッジ `label` は 8 字以内。ノードは 4〜10 個。メイン経路を左→右の `layer` に並べ、帰還要素は下側に置く。
+- 挙動やパラメータの効き方を見せたいなら、フロー図ではなく `function_slider` を選ぶ。
+- スライダーは 1〜3 本に絞る。効果の小さいパラメータは固定値として式に埋め込む。
+
+## 5. 注意
+
+- 認証トークンや秘密情報を spec に入れない。
+- 長期保存したいレポートは `xs-xangi-report` を使う。
