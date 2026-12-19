@@ -436,7 +436,7 @@ class TestVersioningFeedbackAndPromotion(unittest.TestCase):
             }
             status, _, body = handle_api_request(
                 storage, "POST", "/api/widgets", {},
-                {"scope": "1545082204802125937", "spec": v1_spec},
+                {"scope": "123456789012345678", "spec": v1_spec},
                 "https://xangi.example.ts.net",
                 tool_executor=fake_tool,
             )
@@ -495,7 +495,7 @@ class TestVersioningFeedbackAndPromotion(unittest.TestCase):
             )
             self.assertEqual(status, 200)
             self.assertEqual(calls[-1][0], "trigger")
-            self.assertEqual(calls[-1][1]["channel"], "1545082204802125937")
+            self.assertEqual(calls[-1][1]["channel"], "123456789012345678")
             self.assertIn("さらに10%削って", str(calls[-1][1]["message"]))
             self.assertIn("if_version: 2", str(calls[-1][1]["message"]))
 
