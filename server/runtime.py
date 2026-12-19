@@ -15,10 +15,15 @@ stdin 切断・SIGTERM・SIGINT を受け取ったら安全に終了する。
     GET  /api/widgets?limit=20&scope=...  生成済みウィジェット一覧
     POST /api/widgets                     JSON DSL から単一 HTML を生成・保存し、htmlPath と viewUrl を返す
     GET  /api/widgets/<id>                個別ウィジェットのメタデータ取得
+    PUT  /api/widgets/<id>                既存ウィジェットを新版（v2, v3...）で更新（if_version 楽観ロック対応）
+    GET  /api/widgets/<id>/versions       版履歴一覧
+    POST /api/widgets/<id>/versions       PUT /api/widgets/<id> の POST 互換エイリアス
+    POST /api/widgets/<id>/feedback       図の現在状態とコメントを元チャンネルの Bot へ送信（trigger 経由）
+    POST /api/widgets/<id>/promote        図の HTML を xangi-report へ長期レポートとして登録
     POST /api/widgets/<id>/pin            ピン留め切替 {"pinned": true}
     DELETE /api/widgets/<id>              ウィジェット削除
     GET  /ui                              管理画面 HTML
-    GET  /ui/v/<id>                       個別インタラクティブ図 HTML（Discord 等のリンク先）
+    GET  /ui/v/<id>[?v=N]                 個別インタラクティブ図 HTML（版切替・Send to Bot・レポート昇格バー付き）
 
 副作用:
     <workspace>/.xangi/extensions/data/xangi-viz/ 配下に modes.json, widgets.json, widgets/<id>.html を書き込む。
@@ -33,7 +38,10 @@ import os
 import signal
 import sys
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -51,12 +59,73 @@ from templates import (  # noqa: E402
     validate_spec,
 )
 from templates_extra import embed_images  # noqa: E402
-from ui import render_dashboard_html  # noqa: E402
+from ui import inject_viewer_toolbar, render_dashboard_html  # noqa: E402
 
 EXTENSION_ID = "xangi-viz"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 # JSON DSL の本文上限。軽量宣言的 JSON なので 256 KiB あれば十分。
 JSON_BODY_MAX_BYTES = 256 * 1024
+# xangi-report が受け付ける HTML 本文の上限（xs-xangi-report 規約: 2 MiB）。
+REPORT_HTML_MAX_BYTES = 2 * 1024 * 1024
+# xangi ローカルツールサーバー呼び出しのタイムアウト（秒）。
+TOOL_SERVER_TIMEOUT_SEC = 15
+
+
+def _resolve_tool_server_url(workspace: Path) -> str | None:
+    """xangi 本体のローカルツールサーバー URL を解決する。
+
+    Managed Extension 起動時は環境変数 XANGI_TOOL_SERVER が渡される。
+    未設定時は <workspace>/.xangi/tool-server-port のポート番号から組み立てる。
+    """
+    env_url = os.environ.get("XANGI_TOOL_SERVER", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port_file = workspace / ".xangi" / "tool-server-port"
+    if port_file.is_file():
+        port_raw = port_file.read_text(encoding="utf-8").strip()
+        if port_raw.isdigit():
+            return f"http://127.0.0.1:{port_raw}"
+    return None
+
+
+def call_xangi_tool(workspace: Path, command: str, flags: dict[str, Any]) -> str:
+    """xangi 本体のローカルツールサーバー（POST /api/execute）を呼び出す。
+
+    Send to Bot（trigger）や xangi-report への昇格（extension_request）で使う。
+    認証トークンを拡張側へ持ち出さず、xangi 本体の認可・秘密情報マスクを通すため。
+    """
+    base_url = _resolve_tool_server_url(workspace)
+    if not base_url:
+        raise VizStorageError(
+            "xangi のツールサーバーに接続できません（XANGI_TOOL_SERVER が未設定です）",
+            503,
+        )
+    payload = json.dumps({"command": command, "flags": flags}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/api/execute",
+        data=payload,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=TOOL_SERVER_TIMEOUT_SEC) as resp:
+            decoded = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", errors="replace")
+        try:
+            err_msg = json.loads(detail).get("error", detail)
+        except json.JSONDecodeError:
+            err_msg = detail
+        raise VizStorageError(f"xangi ツール実行に失敗しました ({err.code}): {err_msg}", 502) from err
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
+        raise VizStorageError(f"xangi ツールサーバー通信エラー: {err}", 502) from err
+
+    if not isinstance(decoded, dict) or not decoded.get("ok"):
+        raise VizStorageError(
+            f"xangi ツール実行が拒否されました: {decoded.get('error') if isinstance(decoded, dict) else decoded}",
+            502,
+        )
+    return str(decoded.get("result", ""))
 
 
 def build_view_url(widget_id: str, host_url: str | None) -> str:
@@ -78,8 +147,14 @@ def handle_api_request(
     query: dict[str, list[str]],
     body: dict[str, Any],
     host_url: str | None,
+    tool_executor: Callable[[str, dict[str, Any]], str] | None = None,
 ) -> tuple[int, str, bytes]:
     """認証済みリクエストを処理し、(HTTP status, Content-Type, body bytes) を返す。"""
+    def run_tool(command: str, flags: dict[str, Any]) -> str:
+        if tool_executor is not None:
+            return tool_executor(command, flags)
+        return call_xangi_tool(storage.workspace_path, command, flags)
+
     def json_resp(status: int, payload: dict[str, Any]) -> tuple[int, str, bytes]:
         return status, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
@@ -113,10 +188,16 @@ def handle_api_request(
 
         if method == "GET" and path.startswith("/ui/v/"):
             widget_id = urllib.parse.unquote(path[len("/ui/v/"):]).strip("/")
-            html_content = storage.get_widget_html(widget_id)
-            if html_content is None:
+            record = storage.get_widget(widget_id)
+            if record is None:
                 return html_resp(404, "<!doctype html><meta charset='utf-8'><p>指定された図が見つかりません。</p>")
-            return html_resp(200, html_content)
+            ver_raw = single("v", "")
+            req_ver: int | None = int(ver_raw) if ver_raw.isdigit() else None
+            html_content = storage.get_widget_html(widget_id, version=req_ver)
+            if html_content is None:
+                return html_resp(404, "<!doctype html><meta charset='utf-8'><p>指定された版の図が見つかりません。</p>")
+            active_ver = req_ver if req_ver is not None else int(record.get("version", 1))
+            return html_resp(200, inject_viewer_toolbar(html_content, record, active_ver))
 
         # 3. ON / OFF モード管理
         if normalized_path == "/api/mode":
@@ -203,6 +284,7 @@ def handle_api_request(
                 view_url = build_view_url(record["id"], host_url)
                 return json_resp(201, {
                     "id": record["id"],
+                    "version": record["version"],
                     "type": record["type"],
                     "title": record["title"],
                     "summary": record["summary"],
@@ -224,6 +306,162 @@ def handle_api_request(
                 if record is None:
                     return json_resp(404, {"error": "ウィジェットが見つかりません"})
                 return json_resp(200, {**record, "viewUrl": build_view_url(widget_id, host_url)})
+
+            # 既存ウィジェットの版更新（v2, v3...）。PUT と POST /versions の両方で受ける。
+            if (len(parts) == 1 and method == "PUT") or (len(parts) == 2 and parts[1] == "versions" and method == "POST"):
+                raw_spec = body.get("spec") if isinstance(body.get("spec"), dict) else None
+                if raw_spec is None:
+                    raise VizStorageError("更新時は 'spec' オブジェクトを指定してください", 400)
+                if_version_raw = body.get("if_version", body.get("ifVersion"))
+                if_version: int | None = None
+                if if_version_raw is not None:
+                    if not isinstance(if_version_raw, int) or isinstance(if_version_raw, bool) or if_version_raw < 1:
+                        raise VizStorageError("'if_version' は 1 以上の整数で指定してください", 400)
+                    if_version = if_version_raw
+                change_note = body.get("changeNote", "")
+                if not isinstance(change_note, str):
+                    change_note = ""
+                spec = validate_spec(raw_spec)
+                spec = embed_images(spec, [storage.workspace_path, Path("/tmp")])
+                # 既存図の修正依頼では既定で価値判定を緩める（force=false の明示時のみ再判定）。
+                if body.get("force") is False:
+                    reasons = assess_value(spec)
+                    if reasons:
+                        raise LowValueError(reasons)
+                html_content = render_widget_html(spec)
+                updated = storage.update_widget(
+                    widget_id,
+                    widget_type=spec["type"],
+                    title=spec["title"],
+                    summary=spec["summary"],
+                    spec=spec,
+                    html_content=html_content,
+                    if_version=if_version,
+                    change_note=change_note,
+                )
+                if updated is None:
+                    return json_resp(404, {"error": "ウィジェットが見つかりません"})
+                view_url = build_view_url(widget_id, host_url)
+                return json_resp(200, {
+                    "id": updated["id"],
+                    "version": updated["version"],
+                    "type": updated["type"],
+                    "title": updated["title"],
+                    "summary": updated["summary"],
+                    "htmlPath": updated["htmlPath"],
+                    "mediaDirective": f"MEDIA:{updated['htmlPath']}",
+                    "viewUrl": view_url,
+                    "htmlBytes": updated["htmlBytes"],
+                    "updatedAt": updated["updatedAt"],
+                    "pinned": updated["pinned"],
+                })
+
+            if len(parts) == 2 and parts[1] == "versions" and method == "GET":
+                versions = storage.list_widget_versions(widget_id)
+                if versions is None:
+                    return json_resp(404, {"error": "ウィジェットが見つかりません"})
+                return json_resp(200, {"id": widget_id, "versions": versions})
+
+            if len(parts) == 2 and parts[1] == "feedback" and method == "POST":
+                record = storage.get_widget(widget_id)
+                if record is None:
+                    return json_resp(404, {"error": "ウィジェットが見つかりません"})
+                comment = body.get("comment")
+                if not isinstance(comment, str) or not comment.strip():
+                    raise VizStorageError("'comment' は空でない文字列で指定してください", 400)
+                comment_clean = comment.strip()[:1000]
+                channel = body.get("channel") if isinstance(body.get("channel"), str) and body["channel"].strip() else str(record.get("scope", ""))
+                if not channel or channel == "global":
+                    raise VizStorageError("送信先チャンネルが特定できません（チャットから作成した図で実行してください）", 400)
+                ver = body.get("version")
+                active_ver = ver if isinstance(ver, int) and not isinstance(ver, bool) and ver >= 1 else int(record.get("version", 1))
+                state_raw = body.get("state")
+                state_lines = []
+                if isinstance(state_raw, dict):
+                    for k, v in list(state_raw.items())[:30]:
+                        state_lines.append(f"- {k}: {v}")
+                state_block = "\n".join(state_lines) if state_lines else "（変更なし）"
+                message = (
+                    f"[xangi-viz からの修正依頼]\n"
+                    f"対象の図: {record.get('title', widget_id)} (id: {widget_id}, 現在の版: v{active_ver})\n"
+                    f"閲覧URL: {build_view_url(widget_id, host_url)}\n"
+                    f"ユーザーのコメント: {comment_clean}\n"
+                    f"操作中の現在値:\n{state_block}\n\n"
+                    f"この依頼を反映して `PUT /api/widgets/{widget_id}` に `if_version: {active_ver}` と "
+                    f"`changeNote` を付けて新バージョンへ更新し、変更点と閲覧URLを返答してください。"
+                )
+                trigger_result = run_tool(
+                    "trigger",
+                    {
+                        "channel": channel,
+                        "source": f"xangi-viz:{widget_id}:v{active_ver}",
+                        "message": message,
+                    },
+                )
+                return json_resp(200, {
+                    "ok": True,
+                    "id": widget_id,
+                    "version": active_ver,
+                    "channel": channel,
+                    "triggerResult": trigger_result,
+                })
+
+            if len(parts) == 2 and parts[1] == "promote" and method == "POST":
+                record = storage.get_widget(widget_id)
+                if record is None:
+                    return json_resp(404, {"error": "ウィジェットが見つかりません"})
+                ver = body.get("version")
+                target_ver = ver if isinstance(ver, int) and not isinstance(ver, bool) and ver >= 1 else int(record.get("version", 1))
+                html_content = storage.get_widget_html(widget_id, version=target_ver)
+                if html_content is None:
+                    return json_resp(404, {"error": f"指定された版 v{target_ver} の HTML が見つかりません"})
+                if len(html_content.encode("utf-8")) > REPORT_HTML_MAX_BYTES:
+                    raise VizStorageError("HTML サイズが xangi-report の上限（2 MiB）を超えています", 400)
+                report_title = body.get("title") if isinstance(body.get("title"), str) and body["title"].strip() else str(record.get("title", widget_id))
+                report_payload: dict[str, Any] = {
+                    "title": report_title.strip()[:200],
+                    "sourceNotes": f"xangi-viz ({widget_id} v{target_ver}) から昇格保存",
+                    "content": html_content,
+                }
+                if isinstance(body.get("project"), str) and body["project"].strip():
+                    report_payload["project"] = body["project"].strip()[:100]
+                raw_result = run_tool(
+                    "extension_request",
+                    {
+                        "id": "xangi-report",
+                        "capability": "xangi-report.manage",
+                        "path": "/api/reports",
+                        "method": "POST",
+                        "body-json": json.dumps(report_payload, ensure_ascii=False),
+                    },
+                )
+                report_id = ""
+                revision: int | None = None
+                try:
+                    parsed_res = json.loads(raw_result)
+                    if isinstance(parsed_res, dict):
+                        report_obj = parsed_res.get("report") if isinstance(parsed_res.get("report"), dict) else parsed_res
+                        report_id = str(report_obj.get("id", ""))
+                        rev_raw = report_obj.get("revision")
+                        if isinstance(rev_raw, int):
+                            revision = rev_raw
+                except json.JSONDecodeError:
+                    pass
+                promo = storage.record_promotion(
+                    widget_id,
+                    report_id=report_id,
+                    version=target_ver,
+                    revision=revision,
+                )
+                return json_resp(200, {
+                    "ok": True,
+                    "id": widget_id,
+                    "version": target_ver,
+                    "reportId": report_id,
+                    "revision": revision,
+                    "promotedReport": promo,
+                    "rawResult": raw_result,
+                })
 
             if len(parts) == 1 and method == "DELETE":
                 deleted = storage.delete_widget(widget_id)

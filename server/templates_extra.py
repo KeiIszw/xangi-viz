@@ -27,6 +27,14 @@ from pathlib import Path
 from typing import Any
 
 from spec_common import TemplateValidationError, _require_number, _require_str
+from surface_template import (
+    SURFACE_CATALOG,
+    SURFACE_CSS,
+    SURFACE_JS,
+    _validate_breakdown_items,
+    assess_surface_value,
+    validate_interactive_surface,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -39,7 +47,8 @@ EXTRA_CATALOG: dict[str, dict[str, Any]] = {
         "description": (
             "既存テンプレートで表せない時だけ使う。whyCustom に理由を必ず書く。css / html / js は合計 60KB まで。"
             "外部通信・外部ライブラリは使えない（canvas / SVG / DOM のみ）。xangiFollowup(text) で質問文をチャット入力欄へ送れる。"
-            "テーマ色は CSS 変数 --bg --surface --text --muted --border --accent が使える。"
+            "デザイン規約: 面やボタンはニュートラル色（--bg --surface --surface-2 --text --muted --border）で揃え、"
+            "色分けはチャート系列（--c0〜--c5）と意味色（--accent --ok --danger）に限定する。幅は 320〜840px で横スクロールさせない。"
         ),
         "example": {
             "type": "custom_html",
@@ -57,7 +66,7 @@ EXTRA_CATALOG: dict[str, dict[str, Any]] = {
         "label": "カード解説ページ",
         "description": (
             "記事・製品・論文・概念を、番号付きセクションとカードで縦に並べて解説する。"
-            "blocks の kind: hero / image / text / callout / stats / steps / bars / cards / timeline / choice / sources。"
+            "blocks の kind: hero / image / text / callout / stats / steps / bars / breakdown / cards / timeline / choice / sources。"
             "image にはワークスペースか /tmp の画像ファイルの絶対パスを渡す（PNG/JPEG/WebP/GIF、1 枚 800KB まで、HTML に埋め込まれる）。"
         ),
         "example": {
@@ -267,7 +276,7 @@ def _validate_quiz(raw: dict[str, Any], title: str, subtitle: str, summary: str)
     return {**_base(raw, "quiz", title, subtitle, summary), "questions": questions}
 
 
-_BLOCK_KINDS = ("hero", "image", "text", "callout", "stats", "steps", "bars", "cards", "timeline", "choice", "sources")
+_BLOCK_KINDS = ("hero", "image", "text", "callout", "stats", "steps", "bars", "breakdown", "cards", "timeline", "choice", "sources")
 
 
 # 値の根拠の種類（Open Intelligent UI の provenance 表示に倣う）。仮の値を本物のデータに見せないために使う。
@@ -317,6 +326,14 @@ def _validate_block(item: Any, where: str) -> dict[str, Any]:
         block.update({"title": _require_str(item, "title", default=""), "unit": _require_str(item, "unit", default=""),
                       "lowerIsBetter": bool(item.get("lowerIsBetter", False)), "note": _require_str(item, "note", default=""),
                       "items": bars})
+    elif kind == "breakdown":
+        digits = item.get("digits", 0)
+        block.update({
+            "title": _require_str(item, "title", default=""),
+            "unit": _require_str(item, "unit", default=""),
+            "digits": int(digits) if isinstance(digits, (int, float)) and 0 <= digits <= 6 else 0,
+            "items": _validate_breakdown_items(item.get("items"), f"{where}.items", set(), allow_expr=False),
+        })
     elif kind == "cards":
         block["items"] = []
         for i, x in enumerate(_require_list(item, "items", 1, 8)):
@@ -384,6 +401,9 @@ def embed_images(spec: dict[str, Any], allowed_roots: list[Path]) -> dict[str, A
 
     def to_data_uri(value: str, where: str) -> str:
         nonlocal total
+        # すでに埋め込み済みの data URI（版更新で既存 spec を引き継ぐ場合）はそのまま通す。
+        if value.startswith("data:image/"):
+            return value
         if value.startswith(("http://", "https://")):
             raise TemplateValidationError(f"{where}: 画像 URL は使えません。ダウンロードしてワークスペースか /tmp に保存し、その絶対パスを渡してください")
         path = Path(value).expanduser()
@@ -420,12 +440,12 @@ def embed_images(spec: dict[str, Any], allowed_roots: list[Path]) -> dict[str, A
 MAX_CUSTOM_BYTES = 60 * 1024
 
 # 内側の文書の固定部分。CSP で外部への通信（fetch・画像・フォント・フォーム送信・遷移）を禁じ、
-# インラインの style / script と data: 画像だけを許す。親テーマに近い色を CSS 変数で渡す。
+# インラインの style / script と data: 画像だけを許す。親テーマと同じニュートラル面＋チャート系列パレットを渡す。
 _CUSTOM_HEAD = """<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<style>:root{--bg:#fff;--surface:#fff;--surface-2:#f1f0ec;--text:#2f2e2a;--muted:#6b6a64;--border:#d8d7d4;--accent:#155f9f}
-@media (prefers-color-scheme: dark){:root:not([data-theme=light]){--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5}}
-:root[data-theme=dark]{--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5}
-*{box-sizing:border-box}body{margin:0;padding:4px;background:transparent;color:var(--text);font:15px/1.55 Inter,system-ui,-apple-system,"Noto Sans JP",sans-serif}
+<style>:root{--bg:#fff;--surface:#fff;--surface-2:#f1f0ec;--text:#2f2e2a;--muted:#6b6a64;--border:#d8d7d4;--accent:#155f9f;--ok:#2b8a5b;--danger:#c73e5a;--c0:#155f9f;--c1:#d96b27;--c2:#2b8a5b;--c3:#8b46b8;--c4:#c73e5a;--c5:#17869a}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]){--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5;--ok:#63c792;--danger:#f07187;--c0:#7ec0f5;--c1:#f4a261;--c2:#63c792;--c3:#c792ea;--c4:#f07187;--c5:#56c2d6}}
+:root[data-theme=dark]{--bg:#242424;--surface:#242424;--surface-2:#2d2d2d;--text:#efefed;--muted:#a8a7a1;--border:#3f3f3c;--accent:#7ec0f5;--ok:#63c792;--danger:#f07187;--c0:#7ec0f5;--c1:#f4a261;--c2:#63c792;--c3:#c792ea;--c4:#f07187;--c5:#56c2d6}
+*{box-sizing:border-box}body{margin:0;padding:4px;max-width:100%;overflow-x:hidden;background:transparent;color:var(--text);font:15px/1.55 Inter,system-ui,-apple-system,"Noto Sans JP",sans-serif;font-variant-numeric:tabular-nums}
 input,button,select{font:inherit}</style>
 <script>addEventListener('message',function(e){var m=e.data;if(e.source===parent&&m&&m.type==='xangi.appearance'&&(m.colorScheme==='dark'||m.colorScheme==='light'))document.documentElement.setAttribute('data-theme',m.colorScheme)});
 function xangiFollowup(text){parent.postMessage({type:'xangi-viz.followup',schemaVersion:1,text:String(text).slice(0,2000)},'*')}</script>"""
@@ -449,7 +469,10 @@ def _validate_custom_html(raw: dict[str, Any], title: str, subtitle: str, summar
             "height": min(max(height, 160), 1400), "srcdoc": srcdoc}
 
 
+EXTRA_CATALOG.update(SURFACE_CATALOG)
+
 EXTRA_VALIDATORS = {
+    "interactive_surface": validate_interactive_surface,
     "custom_html": _validate_custom_html,
     "explainer": _validate_explainer,
     "calculator": _validate_calculator,
@@ -462,6 +485,8 @@ EXTRA_VALIDATORS = {
 def assess_extra_value(spec: dict[str, Any]) -> list[str]:
     """追加テンプレートの「図にする価値が低い」理由を返す（基準は templates.assess_value と同じ考え方）。"""
     kind = spec["type"]
+    if kind == "interactive_surface":
+        return assess_surface_value(spec)
     if kind == "calculator" and len(spec["inputs"]) < 2 and len(spec["outputs"]) < 2:
         return ["入力 1 つ・出力 1 つの計算は式を文章で示せば足りる"]
     if kind == "timeline" and len(spec["events"]) < 5:
@@ -578,7 +603,7 @@ EXTRA_CSS = """
 .custom-frame { display: block; width: 100%; border: 0; border-radius: 12px; background: transparent; }
 .custom-note { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
 .ex-basis-wrap > .ex-block, .ex-basis-wrap > .ex-cards { margin-top: 4px; }
-"""
+""" + SURFACE_CSS
 
 EXTRA_JS = r"""
   // ===== calculator: 入力スライダー＋数値欄 → 出力タイル（出力は前の出力も参照できる） =====
@@ -838,6 +863,13 @@ EXTRA_JS = r"""
           ])),
         ]);
       },
+      breakdown: (b) => {
+        const bd = createBreakdownWidget(b);
+        return el('div', { className: 'ex-block' }, [
+          b.title ? el('div', { className: 'ex-bar-title', text: b.title }) : null,
+          bd.node,
+        ]);
+      },
       cards: (b) => el('div', { className: 'ex-cards' + (b.items.length === 2 || b.items.length === 4 ? ' two' : '') }, b.items.map((c) => el('div', { className: 'ex-card' }, [
         c.image ? el('img', { src: c.image, alt: c.title }) : null,
         el('div', { className: 'ex-card-b' }, [
@@ -912,6 +944,7 @@ EXTRA_JS = r"""
   }
 
   const EXTRA_RENDERERS = {
+    interactive_surface: renderInteractiveSurface,
     custom_html: renderCustomHtml,
     explainer: renderExplainer,
     calculator: renderCalculator,
@@ -919,4 +952,4 @@ EXTRA_JS = r"""
     step_explainer: renderStepExplainer,
     quiz: renderQuiz,
   };
-"""
+""" + SURFACE_JS

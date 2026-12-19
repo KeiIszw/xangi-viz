@@ -969,6 +969,13 @@ button.btn.followup {{ border-color: var(--accent); color: var(--accent); backgr
     max: Math.max, pow: Math.pow,
     sigmoid: (v) => 1 / (1 + Math.exp(-v)),
     clamp: (v, lo, hi) => Math.min(Math.max(v, lo), hi),
+    if: (c, a, b) => (c ? a : b),
+    gt: (a, b) => (a > b ? 1 : 0),
+    lt: (a, b) => (a < b ? 1 : 0),
+    ge: (a, b) => (a >= b ? 1 : 0),
+    le: (a, b) => (a <= b ? 1 : 0),
+    eq: (a, b) => (a === b ? 1 : 0),
+    ne: (a, b) => (a !== b ? 1 : 0),
   }};
 
   function tokenizeExpr(src) {{
@@ -2065,10 +2072,11 @@ button.btn.followup {{ border-color: var(--accent); color: var(--accent); backgr
     draw();
   }}
 
-  // ===== 図の現在値（フォローアップ質問の差し込み用）。各レンダラーが上書きする =====
+  // ===== 図の現在値（フォローアップ質問・Send to Bot の差し込み用）。各レンダラーが上書きする =====
   let currentState = () => ({{}});
   const BASIS = {_safe_json_for_script(BASIS_LABELS)};
   function setStateProvider(fn) {{ currentState = fn; }}
+  window.__xangiVizGetState = () => currentState();
 
 {EXTRA_JS}
   if (SPEC.type === 'function_slider') renderFunctionSlider();

@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "xangi-viz",
   "displayName": "xangi-viz",
-  "description": "会話の内容を、触って理解できるインタラクティブな図にする拡張です。カード解説ページ・数式スライダー・グラフ・フロー図・重み付き比較表・計算機・タイムライン・ステップ解説・確認クイズ・自由HTMLの10種類を、AIが書く短いJSONから生成します。Web Chatではチャット内に埋め込み表示、Discordでは閲覧リンクで開けます。図の値を添えてAIに続けて質問するボタンも付けられます。/xs-viz on|off でチャンネルごとに自動生成を切り替えられます。",
+  "description": "会話の内容を、触って理解できるインタラクティブな図にする拡張です。複合対話ボード（KPI・Breakdown・チェックリスト連動）・カード解説ページ・数式スライダー・グラフ・フロー図・重み付き比較表・計算機・タイムライン・ステップ解説・確認クイズ・自由HTMLの11種類を、AIが書く短いJSONから生成します。同じURLでの版管理（v1/v2）、図からのSend to Bot修正依頼、xangi-reportへの長期保存昇格にも対応します。",
   "icon": "assets/icon.svg",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "entrypoint": "scripts/xangi-extension",
   "runtime": {
     "kind": "managed-http"

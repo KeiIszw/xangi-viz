@@ -1,6 +1,6 @@
 ---
 name: xs-viz
-description: xangi-viz 拡張で、触って理解できるインタラクティブな図（カード解説ページ・数式スライダー・チャート・フロー図・重み付き比較・計算機・タイムライン・ステップ解説・クイズ・自由HTML）を生成し、ON/OFF を切り替える。「/xs-viz on|off|status」「図にして」「視覚化して」「この記事をまとめて見せて」で使用。ON のチャンネルでも、パラメータを動かす・多点データを見比べる等で文章より理解が明確に進む時だけ使い、定義・手順・少数の比較は文章や表で答える。長期保存のレポートは xs-xangi-report。
+description: xangi-viz 拡張で、触って理解できるインタラクティブな図（複合対話ボード・カード解説ページ・数式スライダー・チャート・フロー図・重み付き比較・計算機・タイムライン・ステップ解説・クイズ・自由HTML）を生成・版更新し、ON/OFF を切り替える。「/xs-viz on|off|status」「図にして」「視覚化して」「この記事をまとめて見せて」で使用。ON のチャンネルでも、パラメータを動かす・多点データを見比べる等で文章より理解が明確に進む時だけ使い、定義・手順・少数の比較は文章や表で答える。長期保存のレポートは xs-xangi-report（viz 画面から昇格保存も可）。
 arg-choices: [on, off, status]
 ---
 
@@ -48,6 +48,7 @@ ChatGPT Intelligent UI の「記事を視覚化」画面と同じく、**1 つ�
   hero / image  元記事・論文の図やスクショ（下記「画像」）
   stats         見出しになる数字 2〜4 個（17×、2 分 など）
   bars          2〜6 項目の量の比較（短いほど良いなら lowerIsBetter）
+  breakdown     予算・配分など合計と構成比バー（editable: true で即時編集可）
   steps         一本道の手順。従来と新方式は steps を 2 つ縦に並べて比べる
   cards         並列の項目（用途・特徴・注意点）。2 枚か 4 枚がきれい
   timeline      歴史・発展の流れ（縦の一列）
@@ -70,12 +71,14 @@ ChatGPT Intelligent UI の「記事を視覚化」画面と同じく、**1 つ�
 - **単位と前提を図の中に書く**: 計算機の入力・出力には `unit` を付け、前提（金利は固定、税抜き など）は `basisNote` か `takeaway` に入れる。
 - **入力の検証は拡張側で行う**: 計算機は空欄・数値以外を無視し、範囲外は min/max に収め、計算できない結果は「計算不可」と出す。`min` / `max` は現実的な範囲にする（0 で割る値を範囲に含めない）。
 - **フォローアップ**: 図の値を変えた後に AI へ聞きたくなる問いがある時は `followups`（最大 4 個）を付ける。`{"label": "この条件で詳しく聞く", "prompt": "{state} の条件で○○を教えて"}`。`{state}` は押した時点の値の一覧、`{入力名}` は個別の値に置き換わる。Web Chat では入力欄に入るだけで自動送信しない。Discord の閲覧 URL ではコピーになる。ボタン名は「何が起きるか」が分かる動詞にする。
-- 同じ答えを作り直さない。修正依頼は新しい図として作り、元の図は残す。
+- **既存図の修正・Send to Bot（版管理）**: 同じ図の修正依頼や閲覧画面の「Bot に送る」経由の依頼（`[xangi-viz からの修正依頼]`）を受けたら、別 ID で作り直さず **`PUT /api/widgets/<id>`** に `if_version`（直前の版番号）・`changeNote`（変更の要約）・新しい `spec` を渡して v2, v3... として更新する（閲覧 URL は変わらず、画面上で版を切り替えられる）。409（競合）が返ったら `GET /api/widgets/<id>` で最新版を取り直してから再送する。
+- **長期保存（レポート昇格）**: 閲覧画面・管理画面の「レポートに保存」ボタン（`POST /api/widgets/<id>/promote`）から、その図をそのまま `xangi-report` に登録できる。
 
 ## 5. 自由 HTML（custom_html）は最後の手段
 
-- 既存 10 種と explainer の組み合わせで表せない時だけ使う（3D の回転模型、時間発展のアニメーション、物理シミュレーション、独自の操作が要るツール）。`whyCustom` に理由を書く。
-- 制約: css / html / js 合計 60KB、外部通信・外部ライブラリ不可（canvas / SVG / DOM のみ）、別オリジンの枠で動く。テーマ色は CSS 変数（`--text` `--muted` `--border` `--accent` など）を使う。`xangiFollowup(text)` でフォローアップを送れる。
+- 既存 10 種（`interactive_surface` 含む）で表せない時だけ使う（3D の回転模型、時間発展のアニメーション、物理シミュレーション、独自の操作が要るツール）。`whyCustom` に理由を書く。
+- 制約: css / html / js 合計 60KB、外部通信・外部ライブラリ不可（canvas / SVG / DOM のみ）、別オリジンの枠で動く。`xangiFollowup(text)` でフォローアップを送れる。
+- デザイン規約: UI の面・枠・ボタンはニュートラル変数（`--bg` `--surface` `--surface-2` `--text` `--muted` `--border`）で統一し、色はチャート系列（`--c0`〜`--c5`）と意味色（`--accent` `--ok` `--danger`）に限定する。幅 320〜840px で横スクロールさせない。
 - 品質規則: ラベル付きの入力、キーボード操作、`prefers-reduced-motion` ではアニメーションを止める、一時停止とリセットを付ける、NaN を表示しない、ユーザー由来の文字列は `textContent` で入れる。
 - トークンを多く使うので、ON モードの自動表示では使わず、ユーザーが図を求めた時に限る。
 
@@ -85,16 +88,17 @@ ChatGPT Intelligent UI の「記事を視覚化」画面と同じく、**1 つ�
 2. テンプレートを 1 種選ぶ。迷う時だけ `GET /api/templates/<type>/schema` でその 1 種の例を読む。
 
    ```
-   explainer          記事・製品・論文・概念のまとめ（カードを縦に並べる）
-   function_slider    式＋パラメータで曲線が変わる様子
-   chart_interactive  折れ線・棒・散布図（多点データ）
-   flow_explorer      分岐・ループ自体が要点の小さな構造（6 ノード以下）
-   comparison_matrix  重み付きで順位が変わる比較
-   calculator         入力→複数の計算結果（グラフ不要の数値）
-   timeline           年代順の出来事・論文の流れ、分類フィルタ
-   step_explainer     導出・アルゴリズム・手順を 1 段ずつ
-   quiz               選択式の確認問題（解説付き）
-   custom_html        上で表せない時だけの自由 HTML（3D・アニメーション等）
+   interactive_surface コントロール（slider/stepper/toggle/select）＋連動パネル（kpi/breakdown/bars/checklist/table）
+   explainer           記事・製品・論文・概念のまとめ（カードを縦に並べる）
+   function_slider     式＋パラメータで曲線が変わる様子
+   chart_interactive   折れ線・棒・散布図（多点データ）
+   flow_explorer       分岐・ループ自体が要点の小さな構造（6 ノード以下）
+   comparison_matrix   重み付きで順位が変わる比較
+   calculator          入力→複数の計算結果（グラフ不要の数値）
+   timeline            年代順の出来事・論文の流れ、分類フィルタ
+   step_explainer      導出・アルゴリズム・手順を 1 段ずつ
+   quiz                選択式の確認問題（解説付き）
+   custom_html         上で表せない時だけの自由 HTML（3D・アニメーション等）
    ```
 3. `POST /api/widgets` に `{"scope": "<scope>", "spec": {...}}` を送る。spec には必ず `takeaway`（触ると何がわかるかを 1 文、全角 40 字程度）を入れる。図の冒頭に要点として表示される。
 4. **`422`（`code: "low_value"`）が返ったら図は出さず**、文章・箇条書き・表で答える。`force` を付けて押し通さない（明示依頼時を除く）。

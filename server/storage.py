@@ -160,6 +160,18 @@ class VizStorage:
             self._write_json_atomic(self.modes_path, modes)
             return True
 
+    def _unlink_widget_files(self, widget_id: str) -> None:
+        """ウィジェットの最新版 HTML と全バージョン履歴 HTML を削除する。"""
+        if not self._is_valid_widget_id(widget_id):
+            return
+        targets = [self.widgets_dir / f"{widget_id}.html", *self.widgets_dir.glob(f"{widget_id}.v*.html")]
+        for path in targets:
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+
     def _cleanup_expired_locked(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """TTL を過ぎた未ピン留めウィジェットを削除する（ロック取得済み前提）。"""
         now_ts = time.time()
@@ -170,15 +182,20 @@ class VizStorage:
             pinned = bool(item.get("pinned", False))
             expired = (not pinned) and created_ts > 0 and (now_ts - created_ts > ttl_seconds)
             if expired:
-                html_path = self.widgets_dir / f"{item.get('id', '')}.html"
-                try:
-                    if html_path.exists():
-                        html_path.unlink()
-                except OSError:
-                    pass
+                self._unlink_widget_files(str(item.get("id", "")))
                 continue
             kept.append(item)
         return kept
+
+    def _write_html_atomic(self, html_path: Path, html_content: str) -> None:
+        """HTML ファイルを一時ファイル経由で原子的に書き出す。"""
+        temp_html = html_path.with_suffix(".html.tmp")
+        temp_html.write_text(html_content, encoding="utf-8")
+        os.replace(temp_html, html_path)
+
+    def _version_html_path(self, widget_id: str, version: int) -> Path:
+        """指定バージョン番号の HTML スナップショットパスを返す。"""
+        return self.widgets_dir / f"{widget_id}.v{version}.html"
 
     def save_widget(
         self,
@@ -218,11 +235,23 @@ class VizStorage:
                 items = []
             items = self._cleanup_expired_locked(items)
 
-            # HTML 本体を原子的に書き出す。
-            temp_html = html_path.with_suffix(".html.tmp")
-            temp_html.write_text(html_content, encoding="utf-8")
-            os.replace(temp_html, html_path)
+            # HTML 本体を原子的に書き出す（最新版と v1 スナップショットの両方）。
+            v1_path = self._version_html_path(widget_id, 1)
+            self._write_html_atomic(html_path, html_content)
+            self._write_html_atomic(v1_path, html_content)
+            html_bytes = len(html_content.encode("utf-8"))
 
+            v1_entry = {
+                "version": 1,
+                "createdAt": created_at,
+                "changeNote": "",
+                "type": widget_type,
+                "title": title,
+                "summary": summary,
+                "htmlPath": str(v1_path),
+                "htmlBytes": html_bytes,
+                "spec": spec,
+            }
             record = {
                 "id": widget_id,
                 "type": widget_type,
@@ -230,11 +259,14 @@ class VizStorage:
                 "summary": summary,
                 "scope": scope_key,
                 "pinned": bool(pinned),
+                "version": 1,
                 "createdAt": created_at,
+                "updatedAt": created_at,
                 "createdTs": now_ts,
                 "htmlPath": str(html_path),
-                "htmlBytes": len(html_content.encode("utf-8")),
+                "htmlBytes": html_bytes,
                 "spec": spec,
+                "versions": [v1_entry],
             }
             items.insert(0, record)
 
@@ -244,12 +276,7 @@ class VizStorage:
                 trimmed: list[dict[str, Any]] = []
                 for item in reversed(items):
                     if len(items) - overflow_removed > MAX_WIDGETS_STORED and not item.get("pinned"):
-                        old_path = self.widgets_dir / f"{item.get('id', '')}.html"
-                        try:
-                            if old_path.exists():
-                                old_path.unlink()
-                        except OSError:
-                            pass
+                        self._unlink_widget_files(str(item.get("id", "")))
                         overflow_removed += 1
                         continue
                     trimmed.append(item)
@@ -257,6 +284,147 @@ class VizStorage:
 
             self._write_json_atomic(self.widgets_index_path, items)
             return record
+
+    def update_widget(
+        self,
+        widget_id: str,
+        *,
+        widget_type: str,
+        title: str,
+        summary: str,
+        spec: dict[str, Any],
+        html_content: str,
+        if_version: int | None = None,
+        change_note: str = "",
+    ) -> dict[str, Any] | None:
+        """既存ウィジェットに新しいバージョン（v2, v3...）を追記して更新する。
+
+        if_version が指定されていて現在の版と一致しない場合は 409 を送出し、
+        他の変更を黙って上書きしない（楽観ロック）。
+        """
+        if not self._is_valid_widget_id(widget_id):
+            return None
+        now_ts = time.time()
+        updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
+        html_path = self.widgets_dir / f"{widget_id}.html"
+        html_bytes = len(html_content.encode("utf-8"))
+
+        with self._lock:
+            items = self._read_json(self.widgets_index_path, [])
+            if not isinstance(items, list):
+                return None
+            target: dict[str, Any] | None = None
+            for item in items:
+                if item.get("id") == widget_id:
+                    target = item
+                    break
+            if target is None:
+                return None
+
+            current_version = int(target.get("version", 1))
+            if if_version is not None and int(if_version) != current_version:
+                raise VizStorageError(
+                    f"バージョンが競合しています（指定: v{if_version}, 現在: v{current_version}）。最新版を取得してやり直してください",
+                    409,
+                )
+
+            # 旧形式レコード（versions 未保持）は v1 を履歴に退避してから追記する。
+            versions = target.get("versions")
+            if not isinstance(versions, list) or not versions:
+                v1_path = self._version_html_path(widget_id, 1)
+                if html_path.exists() and not v1_path.exists():
+                    self._write_html_atomic(v1_path, html_path.read_text(encoding="utf-8"))
+                versions = [{
+                    "version": 1,
+                    "createdAt": target.get("createdAt", updated_at),
+                    "changeNote": "",
+                    "type": target.get("type", widget_type),
+                    "title": target.get("title", title),
+                    "summary": target.get("summary", summary),
+                    "htmlPath": str(v1_path),
+                    "htmlBytes": int(target.get("htmlBytes", 0)),
+                    "spec": target.get("spec", {}),
+                }]
+
+            next_version = current_version + 1
+            next_v_path = self._version_html_path(widget_id, next_version)
+            self._write_html_atomic(html_path, html_content)
+            self._write_html_atomic(next_v_path, html_content)
+
+            versions.append({
+                "version": next_version,
+                "createdAt": updated_at,
+                "changeNote": change_note.strip()[:200],
+                "type": widget_type,
+                "title": title,
+                "summary": summary,
+                "htmlPath": str(next_v_path),
+                "htmlBytes": html_bytes,
+                "spec": spec,
+            })
+            target.update({
+                "type": widget_type,
+                "title": title,
+                "summary": summary,
+                "version": next_version,
+                "updatedAt": updated_at,
+                "htmlPath": str(html_path),
+                "htmlBytes": html_bytes,
+                "spec": spec,
+                "versions": versions,
+            })
+            self._write_json_atomic(self.widgets_index_path, items)
+            return target
+
+    def list_widget_versions(self, widget_id: str) -> list[dict[str, Any]] | None:
+        """ウィジェットの版履歴サマリー一覧を返す（spec 本文は除く）。"""
+        record = self.get_widget(widget_id)
+        if record is None:
+            return None
+        versions = record.get("versions")
+        if not isinstance(versions, list) or not versions:
+            return [{
+                "version": int(record.get("version", 1)),
+                "createdAt": record.get("createdAt"),
+                "changeNote": "",
+                "type": record.get("type"),
+                "title": record.get("title"),
+                "summary": record.get("summary"),
+                "htmlBytes": record.get("htmlBytes", 0),
+            }]
+        return [
+            {k: v for k, v in entry.items() if k != "spec"}
+            for entry in versions
+            if isinstance(entry, dict)
+        ]
+
+    def record_promotion(
+        self,
+        widget_id: str,
+        *,
+        report_id: str,
+        version: int,
+        revision: int | None = None,
+    ) -> dict[str, Any] | None:
+        """xangi-report へ昇格保存した記録をメタデータに残す。"""
+        if not self._is_valid_widget_id(widget_id):
+            return None
+        promoted_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with self._lock:
+            items = self._read_json(self.widgets_index_path, [])
+            if not isinstance(items, list):
+                return None
+            for item in items:
+                if item.get("id") == widget_id:
+                    item["promotedReport"] = {
+                        "reportId": report_id,
+                        "version": int(version),
+                        "revision": revision,
+                        "promotedAt": promoted_at,
+                    }
+                    self._write_json_atomic(self.widgets_index_path, items)
+                    return item["promotedReport"]
+            return None
 
     def list_widgets(self, limit: int = 30, scope: str | None = None) -> list[dict[str, Any]]:
         """保存済みウィジェットの一覧を新しい順で返す（spec 本文は省いて軽量化）。"""
@@ -273,7 +441,7 @@ class VizStorage:
                 scope_key = self._normalize_scope(scope)
                 filtered = [item for item in cleaned if item.get("scope") == scope_key]
             return [
-                {k: v for k, v in item.items() if k != "spec"}
+                {k: v for k, v in item.items() if k not in ("spec", "versions")}
                 for item in filtered[:capped_limit]
             ]
 
@@ -290,9 +458,28 @@ class VizStorage:
                     return item
             return None
 
-    def get_widget_html(self, widget_id: str) -> str | None:
-        """ID 指定でウィジェットの HTML 本文を読み込む。見つからなければ None。"""
+    def get_widget_html(self, widget_id: str, version: int | None = None) -> str | None:
+        """ID 指定（および任意のバージョン番号指定）でウィジェットの HTML 本文を読み込む。"""
         if not self._is_valid_widget_id(widget_id):
+            return None
+        if version is not None:
+            if version < 1:
+                return None
+            v_path = self._version_html_path(widget_id, version)
+            if v_path.exists():
+                try:
+                    return v_path.read_text(encoding="utf-8")
+                except OSError:
+                    return None
+            # 旧レコードで v1 が未コピーの場合は現行ファイルを v1 として返す。
+            record = self.get_widget(widget_id)
+            if record is not None and version == int(record.get("version", 1)):
+                html_path = self.widgets_dir / f"{widget_id}.html"
+                if html_path.exists():
+                    try:
+                        return html_path.read_text(encoding="utf-8")
+                    except OSError:
+                        return None
             return None
         html_path = self.widgets_dir / f"{widget_id}.html"
         if not html_path.exists():
@@ -331,12 +518,7 @@ class VizStorage:
             new_items = [item for item in items if item.get("id") != widget_id]
             if len(new_items) == len(items):
                 return False
-            html_path = self.widgets_dir / f"{widget_id}.html"
-            try:
-                if html_path.exists():
-                    html_path.unlink()
-            except OSError:
-                pass
+            self._unlink_widget_files(widget_id)
             self._write_json_atomic(self.widgets_index_path, new_items)
             return True
 

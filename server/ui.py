@@ -10,6 +10,7 @@ xangi 本体の proxy（/api/extensions/xangi-viz/ui）経由でも単体起動�
 from __future__ import annotations
 
 import html
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -21,6 +22,8 @@ _SNOWFLAKE_RE = re.compile(r"^[0-9]{17,20}$")
 
 # 一覧のバッジに出すテンプレート名（内部名のままだと何の図か分かりにくいため）。
 _TYPE_LABELS = {
+    "interactive_surface": "複合対話ボード",
+    "explainer": "解説ページ",
     "function_slider": "数式スライダー",
     "chart_interactive": "グラフ",
     "flow_explorer": "フロー図",
@@ -29,6 +32,7 @@ _TYPE_LABELS = {
     "timeline": "タイムライン",
     "step_explainer": "ステップ解説",
     "quiz": "クイズ",
+    "custom_html": "自由 HTML",
 }
 
 
@@ -99,19 +103,26 @@ def render_dashboard_html(widgets: list[dict[str, Any]], modes: list[dict[str, A
         pinned = bool(item.get("pinned", False))
         pin_label = "ピン解除" if pinned else "ピン留め"
         pin_badge = '<span class="badge pin">PIN</span>' if pinned else ""
+        ver = int(item.get("version", 1))
+        ver_badge = f'<span class="badge">v{ver}</span>' if ver > 1 else ""
+        promoted = item.get("promotedReport") if isinstance(item.get("promotedReport"), dict) else None
+        promo_badge = '<span class="badge on">レポート保存済み</span>' if promoted else ""
         widget_cards.append(
             f"""<article class="item">
               <div class="item-main">
                 <div class="item-head">
                   <a class="item-title" data-widget-link="{wid}" href="service/ui/v/{wid}">{title}</a>
                   <span class="badge type">{wtype}</span>
+                  {ver_badge}
                   {pin_badge}
+                  {promo_badge}
                 </div>
                 <p class="item-summary">{summary}</p>
                 <div class="item-meta">{created_at} 作成 · {wid}</div>
               </div>
               <div class="item-actions">
                 <a class="btn primary" data-widget-link="{wid}" href="service/ui/v/{wid}">開く</a>
+                <button type="button" class="btn" data-promote-id="{wid}">レポートに保存</button>
                 <button type="button" class="btn" data-pin-id="{wid}" data-next="{'false' if pinned else 'true'}">{pin_label}</button>
                 <button type="button" class="btn danger" data-delete-id="{wid}">削除</button>
               </div>
@@ -363,6 +374,28 @@ h2 {{
       return;
     }}
 
+    if (target.dataset.promoteId) {{
+      const id = target.dataset.promoteId;
+      target.disabled = true;
+      target.textContent = '保存中...';
+      try {{
+        const res = await fetch(`${{apiBase}}/widgets/${{encodeURIComponent(id)}}/promote`, {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{}}),
+        }});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '保存に失敗しました');
+        alert(`xangi-report に保存しました（ID: ${{data.reportId || '登録済み'}}）`);
+        location.reload();
+      }} catch (err) {{
+        alert(String(err.message || err));
+        target.disabled = false;
+        target.textContent = 'レポートに保存';
+      }}
+      return;
+    }}
+
     if (target.dataset.pinId) {{
       const id = target.dataset.pinId;
       const pinned = target.dataset.next === 'true';
@@ -389,3 +422,152 @@ h2 {{
 </body>
 </html>
 """
+
+
+def inject_viewer_toolbar(
+    html_content: str,
+    record: dict[str, Any],
+    active_version: int,
+) -> str:
+    """単独閲覧画面（/ui/v/<id>）に版切替・レポート昇格・Send to Bot のツールバーを注入する。
+
+    ファイル本体（widgets/<id>.html）は純粋な単一完結 HTML のまま保ち、
+    HTTP レスポンス時だけ操作バーを差し込むことで、Web Chat の iframe 埋め込みや
+    xangi-report への昇格時に余計な UI が混入するのを防ぐ。
+    """
+    widget_id = str(record.get("id", ""))
+    latest_version = int(record.get("version", 1))
+    versions_raw = record.get("versions")
+    if isinstance(versions_raw, list) and versions_raw:
+        versions = [v for v in versions_raw if isinstance(v, dict)]
+    else:
+        versions = [{"version": latest_version, "createdAt": record.get("createdAt"), "changeNote": ""}]
+
+    active_note = ""
+    options_html = []
+    for entry in reversed(versions):
+        ver_num = int(entry.get("version", 1))
+        ts = _format_jst(entry.get("createdAt"))
+        note = str(entry.get("changeNote", ""))
+        if ver_num == active_version:
+            active_note = note
+        label = f"v{ver_num}" + ("（最新）" if ver_num == latest_version else "") + (f" · {ts}" if ts else "")
+        selected = " selected" if ver_num == active_version else ""
+        options_html.append(f'<option value="{ver_num}"{selected}>{html.escape(label)}</option>')
+
+    promoted = record.get("promotedReport") if isinstance(record.get("promotedReport"), dict) else None
+    promo_text = f"レポート保存済み ({html.escape(str(promoted.get('reportId', '')))})" if promoted else "レポートに保存"
+    scope = str(record.get("scope", "global"))
+    can_feedback = bool(scope and scope != "global")
+    note_html = f'<span class="xv-note">変更メモ: {html.escape(active_note)}</span>' if active_note else ""
+    escaped_id = html.escape(widget_id)
+    feedback_placeholder = (
+        "例: 旅館を外して予算内に収めて（現在の操作値も自動で添付されます）"
+        if can_feedback
+        else "チャットから作成した図で Bot に修正依頼を送れます"
+    )
+    feedback_disabled = "" if can_feedback else " disabled"
+
+    toolbar = f"""
+<style>
+.xv-bar {{ max-width: 880px; margin: 10px auto; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }}
+.xv-bar-group {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+.xv-select {{ padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; min-height: 32px; }}
+.xv-note {{ font-size: 12.5px; color: var(--muted); }}
+.xv-feedback {{ max-width: 880px; margin: 10px auto 18px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); }}
+.xv-fb-title {{ margin: 0 0 8px; font-size: 13px; font-weight: 650; color: var(--muted); }}
+.xv-fb-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+.xv-fb-input {{ flex: 1 1 240px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; min-height: 36px; }}
+.xv-status {{ margin: 6px 0 0; font-size: 12.5px; color: var(--muted); min-height: 1em; }}
+</style>
+<div class="xv-bar" data-xangi-viz-toolbar>
+  <div class="xv-bar-group">
+    <label for="xv-ver-select">版:</label>
+    <select id="xv-ver-select" class="xv-select">{"".join(options_html)}</select>
+    {note_html}
+  </div>
+  <div class="xv-bar-group">
+    <button type="button" class="btn" id="xv-promote-btn">{promo_text}</button>
+  </div>
+</div>
+<section class="xv-feedback" data-xangi-viz-feedback>
+  <p class="xv-fb-title">この図について Bot に修正・相談を送る（現在の操作状態を添付）</p>
+  <form id="xv-fb-form" class="xv-fb-row">
+    <input id="xv-fb-input" class="xv-fb-input" type="text" maxlength="1000" placeholder="{html.escape(feedback_placeholder)}"{feedback_disabled} />
+    <button type="submit" class="btn active" id="xv-fb-btn"{feedback_disabled}>Bot に送る</button>
+  </form>
+  <p id="xv-fb-status" class="xv-status" role="status"></p>
+</section>
+<script>
+(() => {{
+  const widgetId = {json.dumps(widget_id)};
+  const activeVersion = {active_version};
+  // /ui/v/<id> から /ui/api/... へ相対解決（proxy 経由でも単体でも共通）。
+  const apiBase = '../api/widgets/' + encodeURIComponent(widgetId);
+  const sel = document.getElementById('xv-ver-select');
+  if (sel) {{
+    sel.addEventListener('change', () => {{
+      const u = new URL(location.href);
+      u.searchParams.set('v', sel.value);
+      location.href = u.toString();
+    }});
+  }}
+  const promoteBtn = document.getElementById('xv-promote-btn');
+  const statusEl = document.getElementById('xv-fb-status');
+  if (promoteBtn) {{
+    promoteBtn.addEventListener('click', async () => {{
+      promoteBtn.disabled = true;
+      const prev = promoteBtn.textContent;
+      promoteBtn.textContent = 'レポートに保存中...';
+      try {{
+        const res = await fetch(apiBase + '/promote', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ version: activeVersion }}),
+        }});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'レポートへの保存に失敗しました');
+        promoteBtn.textContent = 'レポート保存済み (' + (data.reportId || 'OK') + ')';
+        if (statusEl) statusEl.textContent = 'xangi-report に保存しました（ID: ' + (data.reportId || '登録済み') + '）。';
+      }} catch (err) {{
+        promoteBtn.textContent = prev;
+        if (statusEl) statusEl.textContent = 'エラー: ' + String(err.message || err);
+      }} finally {{
+        promoteBtn.disabled = false;
+      }}
+    }});
+  }}
+  const fbForm = document.getElementById('xv-fb-form');
+  const fbInput = document.getElementById('xv-fb-input');
+  const fbBtn = document.getElementById('xv-fb-btn');
+  if (fbForm && fbInput && fbBtn) {{
+    fbForm.addEventListener('submit', async (ev) => {{
+      ev.preventDefault();
+      const comment = fbInput.value.trim();
+      if (!comment) return;
+      fbBtn.disabled = true;
+      statusEl.textContent = 'Bot へ送信中...';
+      try {{
+        const state = typeof window.__xangiVizGetState === 'function' ? window.__xangiVizGetState() : {{}};
+        const res = await fetch(apiBase + '/feedback', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ comment, state, version: activeVersion }}),
+        }});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '送信に失敗しました');
+        fbInput.value = '';
+        statusEl.textContent = '元のチャンネルへ送信しました。Bot が図を新しい版（v' + (activeVersion + 1) + '）に更新したら再読み込みしてください。';
+      }} catch (err) {{
+        statusEl.textContent = 'エラー: ' + String(err.message || err);
+      }} finally {{
+        fbBtn.disabled = false;
+      }}
+    }});
+  }}
+}})();
+</script>
+"""
+    if "</body>" in html_content:
+        return html_content.replace("</body>", toolbar + "</body>", 1)
+    return html_content + toolbar

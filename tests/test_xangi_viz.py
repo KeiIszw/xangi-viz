@@ -280,7 +280,7 @@ class TestHttpRuntime(unittest.TestCase):
         # テンプレート一覧とスキーマ取得
         status, _, body = self._req("GET", "/api/templates")
         self.assertEqual(status, 200)
-        self.assertEqual(len(json.loads(body)["templates"]), 10)
+        self.assertEqual(len(json.loads(body)["templates"]), 11)
 
         status, _, body = self._req("GET", "/api/templates/function_slider/schema")
         self.assertEqual(status, 200)
@@ -336,6 +336,192 @@ class TestHttpRuntime(unittest.TestCase):
         status, _, _ = self._req("DELETE", f"/api/widgets/{wid}")
         self.assertEqual(status, 200)
         self.assertFalse(Path(created["htmlPath"]).exists())
+
+
+class TestInteractiveSurfaceAndBreakdown(unittest.TestCase):
+    """interactive_surface・Breakdown・custom_html パレット規約のテスト。"""
+
+    def test_interactive_surface_and_explainer_breakdown(self) -> None:
+        from templates import TEMPLATE_CATALOG, assess_value, render_widget_html, validate_spec
+
+        # interactive_surface のスキーマ例が検証・価値判定・HTML 描画を通る
+        spec = validate_spec(TEMPLATE_CATALOG["interactive_surface"]["example"])
+        self.assertEqual(assess_value(spec), [])
+        html_out = render_widget_html(spec)
+        self.assertIn("renderInteractiveSurface", html_out)
+        self.assertIn("createBreakdownWidget", html_out)
+        self.assertIn("__xangiVizGetState", html_out)
+
+        # コントロールも編集可能項目も無い静的パネルは low_value になる
+        static_spec = validate_spec({
+            "type": "interactive_surface",
+            "title": "静的パネル",
+            "takeaway": "動かすものがない",
+            "controls": [],
+            "panels": [{"kind": "note", "text": "ただの説明"}],
+        })
+        self.assertTrue(len(assess_value(static_spec)) > 0)
+
+        # explainer の breakdown ブロック
+        ex_spec = validate_spec({
+            "type": "explainer",
+            "title": "予算内訳テスト",
+            "takeaway": "項目を動かすと合計と構成比が即時更新される",
+            "sections": [{
+                "heading": "内訳",
+                "blocks": [
+                    {
+                        "kind": "breakdown",
+                        "title": "月次コスト",
+                        "unit": "万円",
+                        "items": [
+                            {"label": "固定費", "value": 12, "editable": True},
+                            {"label": "変動費", "value": 8, "editable": True},
+                        ],
+                    },
+                    {"kind": "callout", "text": "固定費を抑えると毎月の余力が安定する"},
+                    {"kind": "stats", "items": [{"value": "20万円", "label": "月額合計"}, {"value": "60%", "label": "固定費比率"}]},
+                ],
+            }],
+        })
+        self.assertEqual(assess_value(ex_spec), [])
+        self.assertIn("createBreakdownWidget", render_widget_html(ex_spec))
+
+    def test_custom_html_exposes_chart_palette(self) -> None:
+        from templates import render_widget_html, validate_spec
+
+        spec = validate_spec({
+            "type": "custom_html",
+            "title": "パレット確認",
+            "takeaway": "系列カラー変数が使える",
+            "whyCustom": "テスト用",
+            "html": "<div>ok</div>",
+        })
+        self.assertIn("--c0:#155f9f", spec["srcdoc"])
+        self.assertIn("--c5:#17869a", spec["srcdoc"])
+        self.assertIn("xangiFollowup", render_widget_html(spec))
+
+
+class TestVersioningFeedbackAndPromotion(unittest.TestCase):
+    """版管理（v1/v2・楽観ロック）・Send to Bot・xangi-report 昇格のテスト。"""
+
+    def test_versions_feedback_and_promote(self) -> None:
+        from runtime import handle_api_request
+        from storage import VizStorage
+
+        calls: list[tuple[str, dict[str, object]]] = []
+
+        def fake_tool(command: str, flags: dict[str, object]) -> str:
+            calls.append((command, flags))
+            if command == "trigger":
+                return "✅ トリガーを発火しました (id: trig-1, source: xangi-viz)"
+            if command == "extension_request":
+                return json.dumps({"report": {"id": "rep-20261219-01", "revision": 1}})
+            raise AssertionError(f"unexpected command: {command}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = VizStorage(Path(tmp))
+            v1_spec = {
+                "type": "calculator",
+                "title": "予算 v1",
+                "takeaway": "単価と日数から合計を求める",
+                "inputs": [
+                    {"key": "days", "label": "日数", "min": 1, "max": 10, "default": 5},
+                    {"key": "rate", "label": "日額", "min": 100, "max": 500, "default": 200},
+                ],
+                "outputs": [
+                    {"key": "total", "label": "合計", "expr": "days * rate"},
+                    {"key": "tax", "label": "税込", "expr": "total * 1.1"},
+                ],
+            }
+            status, _, body = handle_api_request(
+                storage, "POST", "/api/widgets", {},
+                {"scope": "1545082204802125937", "spec": v1_spec},
+                "https://xangi.example.ts.net",
+                tool_executor=fake_tool,
+            )
+            self.assertEqual(status, 201)
+            created = json.loads(body)
+            wid = created["id"]
+            self.assertEqual(created["version"], 1)
+
+            # v2 へ更新
+            v2_spec = {**v1_spec, "title": "予算 v2（旅館なし）"}
+            status, _, body = handle_api_request(
+                storage, "PUT", f"/api/widgets/{wid}", {},
+                {"if_version": 1, "changeNote": "旅館を外した", "spec": v2_spec},
+                "https://xangi.example.ts.net",
+                tool_executor=fake_tool,
+            )
+            self.assertEqual(status, 200)
+            updated = json.loads(body)
+            self.assertEqual(updated["version"], 2)
+
+            # 古い if_version で更新すると 409 Conflict
+            status, _, _ = handle_api_request(
+                storage, "PUT", f"/api/widgets/{wid}", {},
+                {"if_version": 1, "spec": v2_spec},
+                "https://xangi.example.ts.net",
+                tool_executor=fake_tool,
+            )
+            self.assertEqual(status, 409)
+
+            # 版一覧と個別版の閲覧（ツールバー付き・保存本体は純粋 HTML）
+            status, _, body = handle_api_request(
+                storage, "GET", f"/api/widgets/{wid}/versions", {}, {},
+                "https://xangi.example.ts.net",
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(json.loads(body)["versions"]), 2)
+
+            status, _, v1_page = handle_api_request(
+                storage, "GET", f"/ui/v/{wid}", {"v": ["1"]}, {},
+                "https://xangi.example.ts.net",
+            )
+            self.assertEqual(status, 200)
+            v1_text = v1_page.decode("utf-8")
+            self.assertIn("予算 v1", v1_text)
+            self.assertIn("data-xangi-viz-toolbar", v1_text)
+            # ファイル本体にはツールバーが混入しない
+            raw_file = Path(created["htmlPath"]).read_text(encoding="utf-8")
+            self.assertNotIn("data-xangi-viz-toolbar", raw_file)
+
+            # Send to Bot（feedback）
+            status, _, body = handle_api_request(
+                storage, "POST", f"/api/widgets/{wid}/feedback", {},
+                {"comment": "さらに10%削って", "state": {"日数": "5", "日額": "200"}, "version": 2},
+                "https://xangi.example.ts.net",
+                tool_executor=fake_tool,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(calls[-1][0], "trigger")
+            self.assertEqual(calls[-1][1]["channel"], "1545082204802125937")
+            self.assertIn("さらに10%削って", str(calls[-1][1]["message"]))
+            self.assertIn("if_version: 2", str(calls[-1][1]["message"]))
+
+            # xangi-report 昇格（promote）
+            status, _, body = handle_api_request(
+                storage, "POST", f"/api/widgets/{wid}/promote", {},
+                {"version": 2},
+                "https://xangi.example.ts.net",
+                tool_executor=fake_tool,
+            )
+            self.assertEqual(status, 200)
+            promo_res = json.loads(body)
+            self.assertEqual(promo_res["reportId"], "rep-20261219-01")
+            self.assertEqual(calls[-1][0], "extension_request")
+            self.assertEqual(calls[-1][1]["id"], "xangi-report")
+            sent_body = json.loads(str(calls[-1][1]["body-json"]))
+            self.assertNotIn("data-xangi-viz-toolbar", sent_body["content"])
+
+            # 削除すると全バージョンファイルも消える
+            v1_file = storage.widgets_dir / f"{wid}.v1.html"
+            v2_file = storage.widgets_dir / f"{wid}.v2.html"
+            self.assertTrue(v1_file.exists() and v2_file.exists())
+            status, _, _ = handle_api_request(storage, "DELETE", f"/api/widgets/{wid}", {}, {}, None)
+            self.assertEqual(status, 200)
+            self.assertFalse(v1_file.exists())
+            self.assertFalse(v2_file.exists())
 
 
 if __name__ == "__main__":
